@@ -172,3 +172,25 @@ fn test_admin_transfer_and_vault_summary() {
     assert_eq!(summary.member_count, 1);
     assert!(!summary.frozen);
 }
+
+#[test]
+fn test_update_cap_and_next_reset_timestamp() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = 2_000_000);
+
+    let (client, admin, _token_id, _token, token_admin) = setup_vault(&env);
+    let member = Address::generate(&env);
+
+    token_admin.mint(&admin, &300_0000000);
+    client.fund(&admin, &300_0000000);
+    client.set_member(&member, &String::from_str(&env, "Books"), &50_0000000, &86_400);
+
+    assert_eq!(client.next_reset_timestamp(&member), 2_086_400);
+    client.update_cap(&member, &120_0000000);
+    assert_eq!(client.remaining_allowance(&member), 120_0000000);
+    assert_eq!(
+        client.try_update_cap(&member, &0),
+        Err(Ok(VaultError::InvalidAmount))
+    );
+}
