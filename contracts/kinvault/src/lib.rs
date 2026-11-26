@@ -392,5 +392,42 @@ impl KinVaultContract {
             member_count: list.len(),
         })
     }
+
+    /// Update an existing member's rolling allowance cap without resetting their current period.
+    pub fn update_cap(env: Env, member: Address, new_cap: i128) -> Result<(), VaultError> {
+        if new_cap <= 0 {
+            return Err(VaultError::InvalidAmount);
+        }
+        let cfg: VaultConfig = env
+            .storage()
+            .instance()
+            .get(&DataKey::Config)
+            .ok_or(VaultError::NotInitialized)?;
+        cfg.admin.require_auth();
+
+        let key = DataKey::Member(member.clone());
+        let mut allowance: MemberAllowance = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(VaultError::MemberNotFound)?;
+        allowance.cap_per_period = new_cap;
+        env.storage().persistent().set(&key, &allowance);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        env.events().publish((symbol_short!("u_cap"), member), new_cap);
+        Ok(())
+    }
+
+    /// Return the Unix timestamp when a member's current rolling period resets.
+    pub fn next_reset_timestamp(env: Env, member: Address) -> Result<u64, VaultError> {
+        let allowance: MemberAllowance = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Member(member))
+            .ok_or(VaultError::MemberNotFound)?;
+        Ok(allowance.period_start.saturating_add(allowance.period_seconds))
+    }
 }
 
