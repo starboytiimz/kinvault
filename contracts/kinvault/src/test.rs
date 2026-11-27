@@ -193,4 +193,10 @@ fn test_update_cap_and_next_reset_timestamp() {
         client.try_update_cap(&member, &0),
         Err(Ok(VaultError::InvalidAmount))
     );
+
+    client.update_member_label(&member, &String::from_str(&env, "Books & Lab"));
+    assert_eq!(
+        client.get_member(&member).label,
+        String::from_str(&env, "Books & Lab")
+    );
 }
