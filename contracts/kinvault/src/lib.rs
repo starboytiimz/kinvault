@@ -429,5 +429,28 @@ impl KinVaultContract {
             .ok_or(VaultError::MemberNotFound)?;
         Ok(allowance.period_start.saturating_add(allowance.period_seconds))
     }
+
+    /// Update a member's display label (e.g. "Tuition", "Groceries") without altering allowance state.
+    pub fn update_member_label(env: Env, member: Address, new_label: String) -> Result<(), VaultError> {
+        let cfg: VaultConfig = env
+            .storage()
+            .instance()
+            .get(&DataKey::Config)
+            .ok_or(VaultError::NotInitialized)?;
+        cfg.admin.require_auth();
+
+        let key = DataKey::Member(member.clone());
+        let mut allowance: MemberAllowance = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(VaultError::MemberNotFound)?;
+        allowance.label = new_label;
+        env.storage().persistent().set(&key, &allowance);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(())
+    }
 }
 
