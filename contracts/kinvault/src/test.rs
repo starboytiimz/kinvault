@@ -199,4 +199,8 @@ fn test_update_cap_and_next_reset_timestamp() {
         client.get_member(&member).label,
         String::from_str(&env, "Books & Lab")
     );
+    assert!(client.is_member(&member));
+    assert_eq!(client.member_count(), 1);
+    let stranger = Address::generate(&env);
+    assert!(!client.is_member(&stranger));
 }
