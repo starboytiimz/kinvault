@@ -452,5 +452,15 @@ impl KinVaultContract {
             .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
         Ok(())
     }
+
+    /// Return true if `member` is currently registered in this household vault.
+    pub fn is_member(env: Env, member: Address) -> bool {
+        env.storage().persistent().has(&DataKey::Member(member))
+    }
+
+    /// Return total number of registered members in this vault.
+    pub fn member_count(env: Env) -> u32 {
+        Self::list_members(env).len()
+    }
 }
 
