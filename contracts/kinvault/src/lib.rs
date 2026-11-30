@@ -1,13 +1,19 @@
 #![no_std]
 
 pub mod errors;
+pub mod events;
 pub mod types;
 
 #[cfg(test)]
 mod test;
 
 use errors::VaultError;
-use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Env, String, Vec};
+use events::{
+    AdminTransferred, AdminWithdrawn, AllowanceWithdrawn, BonusReleased, CapUpdated,
+    MemberConfigured, MemberPauseChanged, MemberRemoved, VaultFreezeChanged, VaultFunded,
+    VaultInitialized,
+};
+use soroban_sdk::{contract, contractimpl, token, Address, Env, String, Vec};
 use types::{DataKey, MemberAllowance, VaultConfig, VaultSummary};
 
 const MIN_PERIOD_SECONDS: u64 = 3600; // 1 hour minimum rolling window
@@ -34,7 +40,7 @@ impl KinVaultContract {
             total_withdrawn: 0,
         };
         env.storage().instance().set(&DataKey::Config, &cfg);
-        env.events().publish((symbol_short!("init"), admin), token);
+        VaultInitialized { admin, token }.publish(&env);
         Ok(())
     }
 
@@ -56,7 +62,7 @@ impl KinVaultContract {
 
         cfg.total_deposited += amount;
         env.storage().instance().set(&DataKey::Config, &cfg);
-        env.events().publish((symbol_short!("fund"), from), amount);
+        VaultFunded { from, amount }.publish(&env);
 
         Ok(client.balance(&env.current_contract_address()))
     }
@@ -128,8 +134,11 @@ impl KinVaultContract {
             .instance()
             .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
 
-        env.events()
-            .publish((symbol_short!("member"), member), cap_per_period);
+        MemberConfigured {
+            member,
+            cap_per_period,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -147,7 +156,7 @@ impl KinVaultContract {
             return Err(VaultError::MemberNotFound);
         }
         env.storage().persistent().remove(&key);
-        env.events().publish((symbol_short!("rm_mbr"), member), ());
+        MemberRemoved { member }.publish(&env);
         Ok(())
     }
 
@@ -188,7 +197,7 @@ impl KinVaultContract {
         cfg.admin.require_auth();
         cfg.frozen = frozen;
         env.storage().instance().set(&DataKey::Config, &cfg);
-        env.events().publish((symbol_short!("freeze"),), frozen);
+        VaultFreezeChanged { frozen }.publish(&env);
         Ok(())
     }
 
@@ -209,7 +218,7 @@ impl KinVaultContract {
             .ok_or(VaultError::MemberNotFound)?;
         allowance.paused = paused;
         env.storage().persistent().set(&key, &allowance);
-        env.events().publish((symbol_short!("pause"), member), paused);
+        MemberPauseChanged { member, paused }.publish(&env);
         Ok(())
     }
 
@@ -233,7 +242,7 @@ impl KinVaultContract {
             .ok_or(VaultError::MemberNotFound)?;
         allowance.bonus_balance += bonus;
         env.storage().persistent().set(&key, &allowance);
-        env.events().publish((symbol_short!("bonus"), member), bonus);
+        BonusReleased { member, bonus }.publish(&env);
         Ok(allowance.bonus_balance)
     }
 
@@ -312,7 +321,7 @@ impl KinVaultContract {
         cfg.total_withdrawn += amount;
         env.storage().instance().set(&DataKey::Config, &cfg);
         env.storage().persistent().set(&key, &allowance);
-        env.events().publish((symbol_short!("withdraw"), member), amount);
+        AllowanceWithdrawn { member, amount }.publish(&env);
 
         Ok(total_avail - amount)
     }
@@ -346,8 +355,11 @@ impl KinVaultContract {
         env.storage()
             .instance()
             .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
-        env.events()
-            .publish((symbol_short!("a_wdraw"), cfg.admin), amount);
+        AdminWithdrawn {
+            admin: cfg.admin,
+            amount,
+        }
+        .publish(&env);
         Ok(bal - amount)
     }
 
@@ -364,7 +376,7 @@ impl KinVaultContract {
         env.storage()
             .instance()
             .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
-        env.events().publish((symbol_short!("t_admin"),), new_admin);
+        AdminTransferred { new_admin }.publish(&env);
         Ok(())
     }
 
@@ -416,7 +428,7 @@ impl KinVaultContract {
         env.storage()
             .persistent()
             .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
-        env.events().publish((symbol_short!("u_cap"), member), new_cap);
+        CapUpdated { member, new_cap }.publish(&env);
         Ok(())
     }
 

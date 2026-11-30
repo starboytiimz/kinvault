@@ -204,3 +204,50 @@ fn test_update_cap_and_next_reset_timestamp() {
     let stranger = Address::generate(&env);
     assert!(!client.is_member(&stranger));
 }
+
+#[test]
+#[should_panic(expected = "HostError: Error(Auth, InvalidAction)")]
+fn test_auth_failure_unauthorized_set_frozen_panics() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let issuer = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(issuer);
+    let contract_id = env.register(KinVaultContract, ());
+    let client = KinVaultContractClient::new(&env, &contract_id);
+
+    env.mock_all_auths();
+    client.init(&admin, &sac.address());
+
+    // Clear mocked auths so Soroban host strictly enforces admin.require_auth()
+    env.set_auths(&[]);
+    client.set_frozen(&true);
+}
+
+#[test]
+#[should_panic(expected = "HostError: Error(Auth, InvalidAction)")]
+fn test_auth_failure_unauthorized_member_withdraw_panics() {
+    let env = Env::default();
+    env.ledger().with_mut(|l| l.timestamp = 1_000_000);
+    env.mock_all_auths();
+    let (client, admin, _token_id, _token, token_admin) = setup_vault(&env);
+    let member = Address::generate(&env);
+    token_admin.mint(&admin, &200_0000000);
+    client.fund(&admin, &200_0000000);
+    client.set_member(&member, &String::from_str(&env, "Rent"), &100_0000000, &86_400);
+
+    // Without member signature authorization, withdraw MUST trap with Auth error
+    env.set_auths(&[]);
+    client.withdraw(&member, &20_0000000);
+}
+
+#[test]
+#[should_panic(expected = "HostError: Error(Auth, InvalidAction)")]
+fn test_auth_failure_unauthorized_transfer_admin_panics() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admin, _token_id, _token, _token_admin) = setup_vault(&env);
+    let attacker = Address::generate(&env);
+
+    env.set_auths(&[]);
+    client.transfer_admin(&attacker);
+}
