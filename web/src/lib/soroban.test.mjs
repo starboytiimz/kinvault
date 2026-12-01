@@ -12,6 +12,7 @@ test("kinvault soroban RPC builder exports typed contract call builders", () => 
     "buildReleaseBonusCall",
     "simulateTransactionXdr",
     "submitContractCall",
+    "fetchVaultSummaryRpc",
   ]) {
     assert.ok(src.includes(`export function ${fn}`) || src.includes(`export async function ${fn}`), `missing ${fn}`);
   }

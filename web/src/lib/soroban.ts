@@ -239,3 +239,42 @@ export async function submitContractCall(
     explorerUrl: `https://stellar.expert/explorer/testnet/tx/${sent.hash}`,
   };
 }
+
+/**
+ * Read-only Soroban RPC simulation of `get_summary()` with graceful offline fallback.
+ */
+export async function fetchVaultSummaryRpc(
+  config: SorobanNetworkConfig,
+  sourceAccount: string
+): Promise<{ live: boolean; latestLedger?: number; rawScVal?: unknown; reason?: string }> {
+  if (!config.contractId) {
+    return { live: false, reason: "No NEXT_PUBLIC_KINVAULT_CONTRACT_ID set (running in local demo mode)." };
+  }
+  try {
+    const sdk = await import("@stellar/stellar-sdk");
+    const server = new sdk.rpc.Server(config.rpcUrl);
+    const account = await server.getAccount(sourceAccount);
+    const contract = new sdk.Contract(config.contractId);
+    const tx = new sdk.TransactionBuilder(account, {
+      fee: sdk.BASE_FEE,
+      networkPassphrase: config.networkPassphrase,
+    })
+      .addOperation(contract.call("get_summary"))
+      .setTimeout(30)
+      .build();
+    const sim = await server.simulateTransaction(tx);
+    if ("error" in sim && sim.error) {
+      return { live: false, reason: String(sim.error) };
+    }
+    return {
+      live: true,
+      latestLedger: sim.latestLedger,
+      rawScVal: "result" in sim ? sim.result?.retval : undefined,
+    };
+  } catch (err) {
+    return {
+      live: false,
+      reason: err instanceof Error ? err.message : "Soroban RPC unreachable",
+    };
+  }
+}
