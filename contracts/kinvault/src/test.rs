@@ -251,3 +251,42 @@ fn test_auth_failure_unauthorized_transfer_admin_panics() {
     env.set_auths(&[]);
     client.transfer_admin(&attacker);
 }
+
+#[test]
+fn test_contract_events_emitted_and_edge_case_validations() {
+    use soroban_sdk::testutils::Events;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = 5_000_000);
+
+    let (client, admin, _token_id, _token, token_admin) = setup_vault(&env);
+    let member = Address::generate(&env);
+
+    // Period shorter than 1 hour (3600s) must be rejected
+    assert_eq!(
+        client.try_set_member(&member, &String::from_str(&env, "Bad"), &50_0000000, &60),
+        Err(Ok(VaultError::InvalidPeriod))
+    );
+
+    token_admin.mint(&admin, &100_0000000);
+    client.fund(&admin, &40_0000000);
+    client.set_member(&member, &String::from_str(&env, "Utilities"), &100_0000000, &86_400);
+
+    // Attempting withdrawal exceeding vault balance (50 > 40) must return InsufficientVaultBalance
+    assert_eq!(
+        client.try_withdraw(&member, &50_0000000),
+        Err(Ok(VaultError::InsufficientVaultBalance))
+    );
+
+    // Valid withdrawal + remove_member emit typed #[contractevent] records
+    client.withdraw(&member, &20_0000000);
+    assert!(!env.events().all().events().is_empty());
+
+    client.remove_member(&member);
+    assert!(!client.is_member(&member));
+    assert_eq!(
+        client.try_remove_member(&member),
+        Err(Ok(VaultError::MemberNotFound))
+    );
+}

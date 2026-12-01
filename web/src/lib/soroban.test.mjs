@@ -11,9 +11,12 @@ test("kinvault soroban RPC builder exports typed contract call builders", () => 
     "buildFreezeCall",
     "buildReleaseBonusCall",
     "simulateTransactionXdr",
+    "submitContractCall",
   ]) {
     assert.ok(src.includes(`export function ${fn}`) || src.includes(`export async function ${fn}`), `missing ${fn}`);
   }
   assert.ok(src.includes("https://soroban-testnet.stellar.org"));
   assert.ok(src.includes("simulateTransaction"));
+  assert.ok(src.includes("prepareTransaction"));
+  assert.ok(src.includes("stellar.expert/explorer/testnet/tx/"));
 });
