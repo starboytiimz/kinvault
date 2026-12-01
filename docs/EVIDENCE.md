@@ -6,6 +6,8 @@ This document provides exact, reproducible commands and independently inspectabl
 
 ## 1. Environment & Toolchain Verified
 
+- **Verified Green CI Commit SHA:** `3ac77c43caa7b1643f41520ce719fe2bdd0f1c05` (`main`)
+- **Hosted GitHub Actions CI Run (PASS):** https://github.com/starboytiimz/kinvault/actions/runs/46705842854 (`soroban-contract` passed in 2m2s; `web` passed in 30s)
 - `rustc 1.95.0 (59807616e 2026-04-14)`
 - `cargo 1.95.0 (f2d3ce0bd 2026-03-21)`
 - Rust targets: `wasm32v1-none`, `wasm32-unknown-unknown`, `x86_64-unknown-linux-gnu`
