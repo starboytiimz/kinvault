@@ -16,6 +16,8 @@ pub struct VaultConfig {
     pub frozen: bool,
     pub total_deposited: i128,
     pub total_withdrawn: i128,
+    pub total_admin_withdrawn: i128,
+    pub total_reserved_bonuses: i128,
 }
 
 #[contracttype]
@@ -40,5 +42,8 @@ pub struct VaultSummary {
     pub current_balance: i128,
     pub total_deposited: i128,
     pub total_withdrawn: i128,
+    pub total_admin_withdrawn: i128,
+    pub total_reserved_bonuses: i128,
+    pub available_for_admin_withdraw: i128,
     pub member_count: u32,
 }

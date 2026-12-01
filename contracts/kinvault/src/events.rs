@@ -1,4 +1,4 @@
-use soroban_sdk::{contractevent, Address};
+use soroban_sdk::{contractevent, Address, String};
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +29,7 @@ pub struct MemberConfigured {
 pub struct MemberRemoved {
     #[topic]
     pub member: Address,
+    pub released_bonus: i128,
 }
 
 #[contractevent]
@@ -72,6 +73,8 @@ pub struct AdminWithdrawn {
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdminTransferred {
+    #[topic]
+    pub old_admin: Address,
     pub new_admin: Address,
 }
 
@@ -81,4 +84,12 @@ pub struct CapUpdated {
     #[topic]
     pub member: Address,
     pub new_cap: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MemberLabelUpdated {
+    #[topic]
+    pub member: Address,
+    pub new_label: String,
 }

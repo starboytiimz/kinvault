@@ -13,4 +13,7 @@ pub enum VaultError {
     MemberPaused = 7,
     AllowanceExceeded = 8,
     InsufficientVaultBalance = 9,
+    ArithmeticOverflow = 10,
+    InsufficientUnreservedBalance = 11,
+    InvalidAddress = 12,
 }

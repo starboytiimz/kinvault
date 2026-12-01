@@ -9,22 +9,65 @@ export const SOROBAN_RPC_URLS = {
   PUBLIC: "https://mainnet.sorobanrpc.com",
 } as const;
 
+interface FreighterWindowApi {
+  requestAccess?: () => Promise<{ address?: string; error?: string } | string>;
+  getAddress?: () => Promise<{ address?: string; error?: string }>;
+  getPublicKey?: () => Promise<string>;
+  signTransaction?: (
+    xdr: string,
+    opts: { networkPassphrase: string; address?: string }
+  ) => Promise<{ signedTxXdr?: string; error?: string } | string>;
+}
+
+function getFreighterApi(): FreighterWindowApi {
+  if (typeof window === "undefined") {
+    throw new Error("Wallet connection is only available in a browser environment.");
+  }
+  const win = window as unknown as {
+    freighterApi?: FreighterWindowApi;
+    freighter?: FreighterWindowApi;
+  };
+  const api = win.freighterApi ?? win.freighter;
+  if (!api) {
+    throw new Error(
+      "Freighter wallet extension not detected. Install Freighter and unlock a Stellar Testnet account."
+    );
+  }
+  return api;
+}
+
 /**
- * Connect to Freighter browser wallet when available, returning the active Stellar public key.
+ * Connect to the Freighter browser wallet, supporting both modern Freighter (requestAccess/getAddress)
+ * and legacy getPublicKey() APIs.
  */
 export async function connectFreighterWallet(
   network: "TESTNET" | "PUBLIC" = "TESTNET"
 ): Promise<WalletSession> {
-  if (typeof window === "undefined") {
-    throw new Error("Wallet connection is only available in a browser environment");
+  const api = getFreighterApi();
+
+  if (api.requestAccess) {
+    const res = await api.requestAccess();
+    if (typeof res === "string" && res) {
+      return { publicKey: res, network, connected: true };
+    }
+    if (res && typeof res === "object") {
+      if (res.error) throw new Error(res.error);
+      if (res.address) return { publicKey: res.address, network, connected: true };
+    }
   }
-  const freighter = (window as unknown as { freighterApi?: { getPublicKey: () => Promise<string> } })
-    .freighterApi;
-  if (!freighter) {
-    throw new Error("Freighter wallet extension not detected. Install Freighter to sign transactions.");
+
+  if (api.getAddress) {
+    const res = await api.getAddress();
+    if (res.error) throw new Error(res.error);
+    if (res.address) return { publicKey: res.address, network, connected: true };
   }
-  const publicKey = await freighter.getPublicKey();
-  return { publicKey, network, connected: true };
+
+  if (api.getPublicKey) {
+    const publicKey = await api.getPublicKey();
+    if (publicKey) return { publicKey, network, connected: true };
+  }
+
+  throw new Error("Freighter did not return a Stellar public key.");
 }
 
 export function getRpcUrl(network: "TESTNET" | "PUBLIC" = "TESTNET"): string {
@@ -32,24 +75,24 @@ export function getRpcUrl(network: "TESTNET" | "PUBLIC" = "TESTNET"): string {
 }
 
 /**
- * Request a TransactionEnvelope XDR signature from the Freighter browser extension.
+ * Request a TransactionEnvelope XDR signature from Freighter.
  */
 export async function signTransactionWithFreighter(
   xdr: string,
-  networkPassphrase: string
+  networkPassphrase: string,
+  address?: string
 ): Promise<string> {
-  if (typeof window === "undefined") {
-    throw new Error("Freighter signing is only available in a browser environment");
+  const api = getFreighterApi();
+  if (!api.signTransaction) {
+    throw new Error("Freighter signTransaction API is unavailable.");
   }
-  const freighter = (
-    window as unknown as {
-      freighterApi?: {
-        signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>;
-      };
-    }
-  ).freighterApi;
-  if (!freighter?.signTransaction) {
-    throw new Error("Freighter wallet extension not detected. Install Freighter to sign transactions.");
+  const res = await api.signTransaction(xdr, { networkPassphrase, address });
+  if (typeof res === "string") {
+    return res;
   }
-  return freighter.signTransaction(xdr, { networkPassphrase });
+  if (res && typeof res === "object") {
+    if (res.error) throw new Error(res.error);
+    if (res.signedTxXdr) return res.signedTxXdr;
+  }
+  throw new Error("Freighter returned an empty signed transaction.");
 }
