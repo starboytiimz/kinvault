@@ -9,6 +9,7 @@ import {
   buildSetMemberCall,
   buildWithdrawCall,
   ContractCallSpec,
+  fetchVaultSummaryRpc,
   submitContractCall,
   TESTNET_CONFIG,
 } from "../lib/soroban";
@@ -167,20 +168,46 @@ export default function KinVaultDashboard() {
             Programmable Family Allowance &amp; Diaspora Household USDC Vault on Soroban
           </p>
         </div>
-        <button
-          onClick={handleToggleFreeze}
-          style={{
-            padding: "0.55rem 1rem",
-            borderRadius: 8,
-            border: "none",
-            background: frozen ? "#b91c1c" : "#0f172a",
-            color: "#fff",
-            cursor: "pointer",
-            fontWeight: 600,
-          }}
-        >
-          {frozen ? "Vault Frozen (Unfreeze)" : "Emergency Freeze"}
-        </button>
+        <div style={{ display: "flex", gap: "0.5rem" }}>
+          <button
+            type="button"
+            aria-label="Sync on-chain vault summary from Soroban RPC"
+            onClick={async () => {
+              const res = await fetchVaultSummaryRpc(TESTNET_CONFIG, adminAddr);
+              setStatusBanner(
+                res.live
+                  ? `Synced live Soroban RPC ledger #${res.latestLedger}.`
+                  : `RPC sync status: ${res.reason ?? "offline demo mode"}`
+              );
+            }}
+            style={{
+              padding: "0.55rem 0.9rem",
+              borderRadius: 8,
+              border: "1px solid #cbd5e1",
+              background: "#fff",
+              color: "#0f172a",
+              cursor: "pointer",
+              fontWeight: 600,
+            }}
+          >
+            Sync RPC
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleFreeze}
+            style={{
+              padding: "0.55rem 1rem",
+              borderRadius: 8,
+              border: "none",
+              background: frozen ? "#b91c1c" : "#0f172a",
+              color: "#fff",
+              cursor: "pointer",
+              fontWeight: 600,
+            }}
+          >
+            {frozen ? "Vault Frozen (Unfreeze)" : "Emergency Freeze"}
+          </button>
+        </div>
       </header>
 
       <WalletConnectBar />
@@ -188,6 +215,8 @@ export default function KinVaultDashboard() {
 
       {statusBanner && (
         <div
+          role="status"
+          aria-live="polite"
           style={{
             padding: "0.65rem 1rem",
             marginBottom: "1rem",
@@ -202,10 +231,12 @@ export default function KinVaultDashboard() {
         </div>
       )}
 
-      <nav style={{ display: "flex", gap: "0.5rem", marginBottom: "1.25rem" }}>
+      <nav role="tablist" aria-label="KinVault sections" style={{ display: "flex", gap: "0.5rem", marginBottom: "1.25rem", flexWrap: "wrap" }}>
         {(["parent", "member", "receipts"] as const).map((tab) => (
           <button
             key={tab}
+            role="tab"
+            aria-selected={activeTab === tab}
             onClick={() => setActiveTab(tab)}
             style={{
               padding: "0.5rem 1rem",
