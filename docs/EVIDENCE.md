@@ -1,6 +1,10 @@
 # KinVault — Reviewer Verification & Evidence Guide
 
-This document provides exact, reproducible commands and independently inspectable verification evidence for KinVault.
+Run `./scripts/verify-all.sh` from the repository root to verify the current code. The verifier builds the optimized contract, runs 39 contract tests and 12 web tests, and checks formatting, Clippy, TypeScript and the production web build.
+
+The latest local contract build was 21,103 bytes with SHA-256 `7823868091edd22a45e0370dd7d04ebfc7d0310bd532be8cb972a32ef1a665ae`. The web dependency audit reported four findings, three high and one moderate. npm proposed major upgrades to Next.js and the Stellar SDK. [PostCSS advisory](https://github.com/advisories/GHSA-qx2v-qp2m-jg93) · [TOML advisory](https://github.com/advisories/GHSA-82x6-q7mm-w9cf)
+
+The hosted CI and live Testnet records below apply to the revision and artifact identified in each section.
 
 ---
 
@@ -19,16 +23,15 @@ This document provides exact, reproducible commands and independently inspectabl
 
 ## 2. Independent Local Reproduction
 
-Run the single verification entrypoint from the repository root:
+Run the current verification entrypoint from the repository root. It installs web dependencies from the lockfile and includes the release-WASM tests.
 
 ```bash
-cd web && npm install && cd ..
 ./scripts/verify-all.sh
 ```
 
 ---
 
-## 3. Observed Local Verification Results (`./scripts/verify-all.sh`)
+## 3. Historical local results (`./scripts/verify-all.sh`)
 
 | Check | Command | Status | Observed Output |
 |---|---|---|---|

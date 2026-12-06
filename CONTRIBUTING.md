@@ -9,20 +9,19 @@ Thank you for your interest in contributing to KinVault.
 ## Development Setup
 
 ### Prerequisites
-- Rust stable toolchain with `wasm32v1-none` target and `clippy`:
+- Rust 1.95.0 with `wasm32v1-none`, Clippy and rustfmt:
   ```bash
-  rustup target add wasm32v1-none
-  rustup component add clippy
+  rustup toolchain install 1.95.0 --profile minimal --target wasm32v1-none --component clippy --component rustfmt
+  export RUSTUP_TOOLCHAIN=1.95.0
   ```
-- Stellar CLI `v25.2.0+` (verified with `28.1.0`):
+- Stellar CLI 28.1.0:
   ```bash
   cargo install --locked stellar-cli --version 28.1.0
   ```
-- Node.js `v22+` and `npm`
+- Node.js 22.23.5 with npm
 
 ### Verify Your Local Setup
 ```bash
-cd web && npm install && cd ..
 ./scripts/verify-all.sh
 ```
 

@@ -4,25 +4,49 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "1/5 Running KinVault Soroban contract unit, auth, TTL, and invariant tests..."
-cargo test
+verify_contract() {
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
+  if [[ "$CARGO_TARGET_DIR" != /* ]]; then
+    CARGO_TARGET_DIR="$ROOT_DIR/$CARGO_TARGET_DIR"
+  fi
+  local wasm="$CARGO_TARGET_DIR/wasm32v1-none/release/kinvault.wasm"
 
-echo "2/5 Running Cargo Clippy lints..."
-cargo clippy --all-targets -- -D warnings
+  echo "Checking Rust formatting..."
+  cargo fmt --all -- --check
 
-echo "3/5 Building optimized wasm32v1-none contract via stellar contract build..."
-./scripts/build-wasm.sh
+  echo "Building the release contract..."
+  ./scripts/build-wasm.sh
 
-echo "4/5 Running KinVault web unit tests..."
-node --test web/src/lib/*.test.mjs
+  echo "Running native and release-WASM contract tests..."
+  KINVAULT_RELEASE_WASM="$wasm" cargo test --locked --workspace -- --include-ignored
 
-echo "5/5 Running web TypeScript typecheck & Next.js production build..."
-if [ -d "web/node_modules" ]; then
+  echo "Checking Clippy lints..."
+  cargo clippy --locked --workspace --all-targets -- -D warnings
+}
+
+verify_web() {
+  echo "Installing web dependencies from package-lock.json..."
+  npm --prefix web ci
+
+  echo "Checking the web app..."
   npm --prefix web run typecheck
+  npm --prefix web test
   npm --prefix web run build
-else
-  echo "WARNING: web/node_modules is not installed; skipping 'npm run typecheck' and 'npm run build'." >&2
-  echo "Run 'cd web && npm install' and re-run ./scripts/verify-all.sh for full frontend build verification." >&2
-fi
+}
 
-echo "KinVault verification script completed."
+if (( $# > 1 )); then
+  echo "Usage: $0 [all|contract|web]" >&2
+  exit 2
+fi
+case "${1:-all}" in
+  all)
+    verify_contract
+    verify_web
+    ;;
+  contract) verify_contract ;;
+  web) verify_web ;;
+  *)
+    echo "Usage: $0 [all|contract|web]" >&2
+    exit 2
+    ;;
+esac
