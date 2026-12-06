@@ -1,73 +1,47 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import {
-  computeActivePeriodUsed,
-  computeRemainingAllowance,
-  decodeContractError,
-  formatUsdc,
-  isValidContractId,
-  isValidStellarPublicKey,
-  parseUsdcToStroops,
-  STROOPS_PER_UNIT,
+  availableMemberWithdrawal, decodeContractError, formatTokenAmount, isValidContractId,
+  isValidStellarPublicKey, parseTokenAmount,
 } from "./kinvault.ts";
 
-test("parseUsdcToStroops parses exact integer stroops without floating-point drift", () => {
-  assert.equal(parseUsdcToStroops("1"), 10_000_000n);
-  assert.equal(parseUsdcToStroops("25.50"), 255_000_000n);
-  assert.equal(parseUsdcToStroops("0.0000001"), 1n);
-  assert.equal(parseUsdcToStroops("123456.7890123"), 1_234_567_890_123n);
-
-  for (const invalid of ["0", "0.00", "-5", "1.12345678", "abc", "", "1e5"]) {
-    assert.throws(() => parseUsdcToStroops(invalid), `expected ${invalid} to throw`);
+test("token amounts round-trip exactly at the configured precision and fit i128", () => {
+  const token = { decimals: 7, symbol: "USDC" };
+  for (const value of ["0.0000001", "12345678901234567890.7654321", "100"]) {
+    const amount = parseTokenAmount(value, token.decimals);
+    assert.equal(formatTokenAmount(amount, token), `${value} USDC`);
+  }
+  assert.equal(parseTokenAmount("42", 0), 42n);
+  assert.equal(parseTokenAmount("0.01", 2), 1n);
+  for (const value of ["", "1e2", "-1", "0", "0.12345678", "1.0.1", "170141183460469231731687303715884105728"]) {
+    assert.throws(() => parseTokenAmount(value, 7));
   }
 });
 
-test("formatUsdc formats positive, zero, and negative stroops cleanly", () => {
-  assert.equal(formatUsdc(0n), "$0.00");
-  assert.equal(formatUsdc(100n * STROOPS_PER_UNIT), "$100.00");
-  assert.equal(formatUsdc(25_500_000n), "$2.55");
-  assert.equal(formatUsdc(-12_340_000n), "-$1.23");
+test("member availability combines unreserved allowance with only the member’s own bonus", () => {
+  const member = { paused: false, remainingAllowanceStroops: 100n, bonusBalanceStroops: 20n };
+  const summary = { frozen: false, availableForAdminWithdrawStroops: 10n };
+  assert.equal(availableMemberWithdrawal(member, summary), 30n);
+  assert.equal(availableMemberWithdrawal({ ...member, paused: true }, summary), 0n);
+  assert.equal(availableMemberWithdrawal(member, { ...summary, frozen: true }), 0n);
+  assert.equal(availableMemberWithdrawal(member, { ...summary, availableForAdminWithdrawStroops: 200n }), 100n);
 });
 
-test("computeRemainingAllowance mirrors on-chain rolling period reset and bonus stacking", () => {
-  const member = {
-    member: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
-    label: "Tuition",
-    capPerPeriodStroops: 100n * STROOPS_PER_UNIT,
-    periodSeconds: 604800,
-    periodStartUnix: 1000,
-    withdrawnInPeriodStroops: 40n * STROOPS_PER_UNIT,
-    bonusBalanceStroops: 10n * STROOPS_PER_UNIT,
-    paused: false,
-  };
-
-  // Within period: 100 - 40 + 10 = 70
-  assert.equal(computeActivePeriodUsed(member, 2000), 40n * STROOPS_PER_UNIT);
-  assert.equal(computeRemainingAllowance(member, 2000), 70n * STROOPS_PER_UNIT);
-
-  // 1 second before reset: still 70
-  assert.equal(computeRemainingAllowance(member, 1000 + 604800 - 1), 70n * STROOPS_PER_UNIT);
-
-  // At exact reset boundary: used resets to 0 -> 100 + 10 = 110
-  assert.equal(computeActivePeriodUsed(member, 1000 + 604800), 0n);
-  assert.equal(computeRemainingAllowance(member, 1000 + 604800), 110n * STROOPS_PER_UNIT);
-
-  // Cap lowered below used mid-period clamps period remainder to 0 while keeping bonus
-  const lowered = { ...member, capPerPeriodStroops: 20n * STROOPS_PER_UNIT };
-  assert.equal(computeRemainingAllowance(lowered, 2000), 10n * STROOPS_PER_UNIT);
-});
-
-test("decodeContractError maps Soroban VaultError codes and Auth errors to clear messages", () => {
-  assert.match(decodeContractError("HostError: Error(Contract, #8)"), /AllowanceExceeded/);
-  assert.match(decodeContractError("HostError: Error(Contract, #7)"), /MemberPaused/);
-  assert.match(decodeContractError("HostError: Error(Contract, #6)"), /VaultFrozen/);
+test("maps Stage 1 and 2 errors without treating token rejections as liquidity errors", () => {
   assert.match(decodeContractError("HostError: Error(Contract, #11)"), /InsufficientUnreservedBalance/);
+  assert.match(decodeContractError("HostError: Error(Contract, #13)"), /ArithmeticUnderflow/);
+  assert.match(decodeContractError("HostError: Error(Contract, #14)"), /TokenTransferFailed/);
   assert.match(decodeContractError("HostError: Error(Auth, InvalidAction)"), /Authorization failed/);
 });
 
-test("address validators accept valid StrKey formats and reject placeholders", () => {
-  assert.equal(isValidStellarPublicKey("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"), true);
-  assert.equal(isValidStellarPublicKey("GADMIN...HOUSEHOLD"), false);
-  assert.equal(isValidContractId("CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4"), true);
-  assert.equal(isValidContractId("CKINVAULT_TESTNET_DEMO"), false);
+test("validates the StrKey checksum and address type", () => {
+  const address = Keypair.random().publicKey();
+  const contract = StrKey.encodeContract(Buffer.alloc(32, 4));
+  const corrupt = (key) => key.slice(0, -1) + (key.endsWith("A") ? "B" : "A");
+  assert.equal(isValidStellarPublicKey(address), true);
+  assert.equal(isValidContractId(contract), true);
+  assert.equal(isValidStellarPublicKey(contract), false);
+  assert.equal(isValidStellarPublicKey(corrupt(address)), false);
+  assert.equal(isValidContractId(corrupt(contract)), false);
 });

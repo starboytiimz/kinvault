@@ -1,14 +1,16 @@
 "use client";
 
 import React from "react";
-import { formatUsdc, VaultSummaryView } from "../lib/kinvault";
+import { formatTokenAmount, TokenDisplay, VaultSummaryView } from "../lib/kinvault";
 
 export function VaultStatsBanner({
   summary,
   latestLedger,
+  token,
 }: {
   summary: VaultSummaryView | null;
   latestLedger: number | null;
+  token: TokenDisplay | null;
 }) {
   return (
     <section
@@ -23,19 +25,27 @@ export function VaultStatsBanner({
       <div style={{ padding: "0.75rem", borderRadius: 10, background: "#fff", border: "1px solid #e2e8f0" }}>
         <small style={{ color: "#64748b" }}>On-Chain Vault Balance</small>
         <div style={{ fontSize: "1.2rem", fontWeight: 700 }}>
-          {summary ? formatUsdc(summary.currentBalanceStroops) : "Not synced"}
+          {summary && token ? formatTokenAmount(summary.currentBalanceStroops, token) : "Not synced"}
         </div>
       </div>
       <div style={{ padding: "0.75rem", borderRadius: 10, background: "#fff", border: "1px solid #e2e8f0" }}>
         <small style={{ color: "#64748b" }}>Reserved Bonuses</small>
         <div style={{ fontSize: "1.2rem", fontWeight: 700 }}>
-          {summary ? formatUsdc(summary.totalReservedBonusesStroops) : "—"}
+          {summary && token ? formatTokenAmount(summary.totalReservedBonusesStroops, token) : "—"}
         </div>
       </div>
       <div style={{ padding: "0.75rem", borderRadius: 10, background: "#fff", border: "1px solid #e2e8f0" }}>
         <small style={{ color: "#64748b" }}>Admin Available</small>
         <div style={{ fontSize: "1.2rem", fontWeight: 700 }}>
-          {summary ? formatUsdc(summary.availableForAdminWithdrawStroops) : "—"}
+          {summary && token ? formatTokenAmount(summary.availableForAdminWithdrawStroops, token) : "—"}
+        </div>
+      </div>
+      <div style={{ padding: "0.75rem", borderRadius: 10, background: "#fff", border: "1px solid #e2e8f0" }}>
+        <small style={{ color: "#64748b" }}>Bonuses Paid</small>
+        <div style={{ fontSize: "1.2rem", fontWeight: 700 }}>
+          {summary && token && summary.totalBonusWithdrawnStroops !== null
+            ? formatTokenAmount(summary.totalBonusWithdrawnStroops, token)
+            : "—"}
         </div>
       </div>
       <div style={{ padding: "0.75rem", borderRadius: 10, background: "#fff", border: "1px solid #e2e8f0" }}>

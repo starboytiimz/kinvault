@@ -1,10 +1,13 @@
+import * as sdk from "@stellar/stellar-sdk";
 import {
   decodeContractError,
+  getContractErrorCode,
   isValidContractId,
   isValidStellarPublicKey,
-  MemberAllowanceView,
-  VaultSummaryView,
-} from "./kinvault";
+  type MemberAllowanceView,
+  type TokenDisplay,
+  type VaultSummaryView,
+} from "./kinvault.ts";
 
 /**
  * Soroban RPC & XDR invocation builder for KinVault contracts.
@@ -51,15 +54,12 @@ export interface SubmitResult {
   explorerUrl?: string;
   ledger?: number;
   error?: string;
+  expiresAt?: number;
 }
 
-export interface VaultStateSyncResult {
-  live: boolean;
-  latestLedger?: number;
-  summary?: VaultSummaryView;
-  members?: MemberAllowanceView[];
-  reason?: string;
-}
+export type VaultStateSyncResult =
+  | { live: true; latestLedger: number; summary: VaultSummaryView; members: MemberAllowanceView[]; token: TokenDisplay }
+  | { live: false; reason: string; uninitialized?: boolean };
 
 export function buildInitCall(
   contractId: string,
@@ -102,13 +102,13 @@ export function buildSetMemberCall(
   member: string,
   label: string,
   capStroops: bigint,
-  periodSeconds: number
+  periodSeconds: bigint
 ): ContractCallSpec {
   if (capStroops <= 0n) {
     throw new Error("Cap must be positive stroops");
   }
-  if (periodSeconds < 3600) {
-    throw new Error("Period must be at least 3600 seconds");
+  if (periodSeconds < 3600n || periodSeconds > (1n << 64n) - 1n) {
+    throw new Error("Period must be at least one hour and fit the contract’s u64 range.");
   }
   return {
     contractId,
@@ -221,230 +221,241 @@ export function buildReleaseBonusCall(
   };
 }
 
-export function createJsonRpcEnvelope(method: string, params: Record<string, unknown>) {
-  return {
-    jsonrpc: "2.0" as const,
-    id: Date.now(),
-    method,
-    params,
-  };
+function createRpc(config: SorobanNetworkConfig) {
+  const { hostname } = new URL(config.rpcUrl);
+  return new sdk.rpc.Server(config.rpcUrl, {
+    allowHttp: hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]",
+    timeout: 10_000,
+  });
 }
 
-function getExplorerTxUrl(networkPassphrase: string, txHash: string): string {
-  const network = networkPassphrase.includes("Public Global") ? "public" : "testnet";
-  return `https://stellar.expert/explorer/${network}/tx/${txHash}`;
+async function requireRpcNetwork(server: sdk.rpc.Server, config: SorobanNetworkConfig) {
+  const { passphrase } = await server.getNetwork();
+  if (passphrase !== config.networkPassphrase) {
+    throw new Error("The Soroban RPC endpoint is on a different network from this vault.");
+  }
 }
 
-/**
- * Assemble, simulate, sign via Freighter, submit, and poll for on-chain confirmation
- * using `@stellar/stellar-sdk` Soroban RPC.
- */
+function explorerUrl(networkPassphrase: string, hash: string): string | undefined {
+  const network = networkPassphrase === sdk.Networks.PUBLIC ? "public"
+    : networkPassphrase === sdk.Networks.TESTNET ? "testnet" : undefined;
+  return network ? `https://stellar.expert/explorer/${network}/tx/${hash}` : undefined;
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error && "message" in error && typeof error.message === "string") {
+    return error.message;
+  }
+  return String(error);
+}
+
+function transactionFailure(events: sdk.xdr.DiagnosticEvent[] | undefined, fallback: string) {
+  for (const diagnostic of [...(events ?? [])].reverse()) {
+    const topics = diagnostic.event().body().v0().topics();
+    if (topics[0]?.switch() !== sdk.xdr.ScValType.scvSymbol() || String(topics[0].sym()) !== "error") continue;
+    const value = topics[1];
+    if (value?.switch() !== sdk.xdr.ScValType.scvError()) continue;
+    const error = value.error();
+    if (error.switch() === sdk.xdr.ScErrorType.sceContract()) {
+      return decodeContractError(`Error(Contract, #${error.contractCode()})`);
+    }
+    if (error.switch() === sdk.xdr.ScErrorType.sceAuth()) {
+      return decodeContractError("Error(Auth, InvalidAction)");
+    }
+  }
+  return fallback;
+}
+
+async function lookupReceipt(
+  server: sdk.rpc.Server,
+  pending: SubmitResult
+): Promise<SubmitResult> {
+  if (!pending.txHash) return pending;
+  try {
+    const response = await server.getTransaction(pending.txHash);
+    if (response.status === "SUCCESS") {
+      return { ...pending, status: "CONFIRMED", ledger: response.ledger, error: undefined };
+    }
+    if (response.status === "FAILED") {
+      return {
+        ...pending, status: "FAILED", ledger: response.ledger,
+        error: transactionFailure(response.diagnosticEventsXdr, "Transaction failed on-chain. See the transaction receipt for details."),
+      };
+    }
+    if (pending.expiresAt && Number(response.latestLedgerCloseTime) > pending.expiresAt) {
+      return { ...pending, status: "FAILED", error: "Transaction expired without on-chain confirmation." };
+    }
+  } catch {
+    return { ...pending, error: "RPC could not confirm the transaction. Check its status before retrying." };
+  }
+  return pending;
+}
+
+export async function refreshTransaction(config: SorobanNetworkConfig, pending: SubmitResult) {
+  try {
+    const server = createRpc(config);
+    await requireRpcNetwork(server, config);
+    return lookupReceipt(server, pending);
+  } catch (error) {
+    return { ...pending, error: errorMessage(error) };
+  }
+}
+
 export async function submitContractCall(
   config: SorobanNetworkConfig,
   spec: ContractCallSpec,
-  signXdr: (xdr: string, networkPassphrase: string, address?: string) => Promise<string>
+  signXdr: (xdr: string, networkPassphrase: string, address: string) => Promise<string>,
+  poll = { attempts: 16, intervalMs: 1500 }
 ): Promise<SubmitResult> {
-  const activeContractId = spec.contractId || config.contractId;
-  if (!isValidContractId(activeContractId)) {
-    return {
-      status: "ERROR",
-      error: "Configure a valid Soroban Contract ID (C...) before submitting transactions.",
-    };
+  if (!isValidContractId(config.contractId) || spec.contractId !== config.contractId) {
+    return { status: "ERROR", error: "Sync the intended vault contract before submitting transactions." };
   }
   if (!isValidStellarPublicKey(spec.sourceAccount)) {
-    return {
-      status: "ERROR",
-      error: "Connect a valid Stellar wallet (G...) before submitting transactions.",
-    };
+    return { status: "ERROR", error: "Connect a valid Stellar wallet before submitting transactions." };
   }
 
+  let pending: SubmitResult | undefined;
   try {
-    const sdk = await import("@stellar/stellar-sdk");
-    const server = new sdk.rpc.Server(config.rpcUrl);
+    const server = createRpc(config);
+    await requireRpcNetwork(server, config);
     const account = await server.getAccount(spec.sourceAccount);
-    const contract = new sdk.Contract(activeContractId);
-
-    const scArgs = spec.args.map((arg) => {
-      switch (arg.type) {
-        case "address":
-          return sdk.Address.fromString(arg.value).toScVal();
+    const contract = new sdk.Contract(config.contractId);
+    const args = spec.args.map(({ type, value }) => {
+      switch (type) {
+        case "address": return sdk.Address.fromString(value).toScVal();
         case "i128":
-          return sdk.nativeToScVal(BigInt(arg.value), { type: "i128" });
-        case "u64":
-          return sdk.nativeToScVal(BigInt(arg.value), { type: "u64" });
-        case "bool":
-          return sdk.nativeToScVal(arg.value === "true", { type: "bool" });
-        default:
-          return sdk.nativeToScVal(arg.value, { type: "string" });
+        case "u64": return sdk.nativeToScVal(BigInt(value), { type });
+        case "bool": return sdk.nativeToScVal(value === "true", { type });
+        case "string": return sdk.nativeToScVal(value, { type });
       }
     });
 
-    const tx = new sdk.TransactionBuilder(account, {
-      fee: sdk.BASE_FEE,
-      networkPassphrase: config.networkPassphrase,
-    })
-      .addOperation(contract.call(spec.method, ...scArgs))
-      .setTimeout(60)
-      .build();
+    const unsigned = new sdk.TransactionBuilder(account, {
+      fee: sdk.BASE_FEE, networkPassphrase: config.networkPassphrase,
+    }).addOperation(contract.call(spec.method, ...args)).setTimeout(90).build();
+    const prepared = await server.prepareTransaction(unsigned);
+    const signedXdr = await signXdr(prepared.toXDR(), config.networkPassphrase, spec.sourceAccount);
+    const signed = sdk.TransactionBuilder.fromXDR(signedXdr, config.networkPassphrase);
+    const hash = prepared.hash().toString("hex");
+    if (signed.hash().toString("hex") !== hash || signed.signatures.length === 0) {
+      return { status: "ERROR", error: "The wallet returned a different or unsigned transaction." };
+    }
 
-    const prepared = await server.prepareTransaction(tx);
-    const signedXdr = await signXdr(
-      prepared.toXDR(),
-      config.networkPassphrase,
-      spec.sourceAccount
-    );
-    const signedTx = sdk.TransactionBuilder.fromXDR(signedXdr, config.networkPassphrase);
-    const sent = await server.sendTransaction(signedTx);
-
+    pending = {
+      status: "PENDING", txHash: hash, explorerUrl: explorerUrl(config.networkPassphrase, hash),
+      expiresAt: Number(prepared.timeBounds?.maxTime),
+      error: "Awaiting on-chain confirmation. Check the receipt before retrying.",
+    };
+    const sent = await server.sendTransaction(signed);
     if (sent.status === "ERROR") {
-      return {
-        status: "ERROR",
-        error: decodeContractError(
-          `Soroban RPC rejected submission${sent.errorResult ? `: ${String(sent.errorResult)}` : "."}`
-        ),
-      };
+      return { status: "ERROR", error: transactionFailure(sent.diagnosticEvents, "Soroban RPC rejected submission.") };
     }
-
-    const explorerUrl = getExplorerTxUrl(config.networkPassphrase, sent.hash);
-
-    // Poll getTransaction until terminal status (SUCCESS / FAILED) or timeout
-    for (let attempt = 0; attempt < 20; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      const txResp = await server.getTransaction(sent.hash);
-      if (txResp.status === "SUCCESS") {
-        return {
-          status: "CONFIRMED",
-          txHash: sent.hash,
-          explorerUrl,
-          ledger: txResp.ledger,
-        };
-      }
-      if (txResp.status === "FAILED") {
-        return {
-          status: "FAILED",
-          txHash: sent.hash,
-          explorerUrl,
-          ledger: txResp.ledger,
-          error: "Transaction failed on-chain. Inspect the Stellar Expert receipt for details.",
-        };
-      }
+    if (sent.status === "TRY_AGAIN_LATER") {
+      return { status: "ERROR", error: "Soroban RPC did not accept this submission. Try again later." };
     }
-
-    return {
-      status: "PENDING",
-      txHash: sent.hash,
-      explorerUrl,
-      error: "Transaction submitted and still pending confirmation. Check Stellar Expert.",
-    };
-  } catch (err) {
-    const raw = err instanceof Error ? err.message : String(err);
-    return {
-      status: "ERROR",
-      error: decodeContractError(raw),
-    };
+    for (let attempt = 0; attempt < poll.attempts; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, poll.intervalMs));
+      const result = await lookupReceipt(server, pending);
+      if (result.status !== "PENDING" || result.error !== pending.error) return result;
+      pending = result;
+    }
+    return pending;
+  } catch (error) {
+    if (pending) {
+      return { ...pending, error: "Submission status is unknown. Check the receipt before retrying." };
+    }
+    return { status: "ERROR", error: decodeContractError(errorMessage(error)) };
   }
 }
 
-/**
- * Read-only Soroban RPC simulation that decodes `get_summary()`, `list_members()`,
- * and each active member's `get_member(addr)` record directly from on-chain state.
- */
 export async function fetchVaultStateRpc(
   config: SorobanNetworkConfig,
-  sourceAccount: string
+  sourceAccount: string,
+  minimumLedger = 0
 ): Promise<VaultStateSyncResult> {
   if (!isValidContractId(config.contractId)) {
-    return {
-      live: false,
-      reason: "Enter a valid KinVault Contract ID (C...) to sync on-chain state.",
-    };
+    return { live: false, reason: "Enter a valid KinVault contract ID to sync." };
   }
   if (!isValidStellarPublicKey(sourceAccount)) {
-    return {
-      live: false,
-      reason: "Connect a funded Stellar Testnet wallet to query Soroban RPC.",
-    };
+    return { live: false, reason: "Connect a funded Stellar wallet to query Soroban RPC." };
   }
 
   try {
-    const sdk = await import("@stellar/stellar-sdk");
-    const server = new sdk.rpc.Server(config.rpcUrl);
+    const server = createRpc(config);
+    await requireRpcNetwork(server, config);
     const account = await server.getAccount(sourceAccount);
-    const contract = new sdk.Contract(config.contractId);
-
-    const simulateRead = async (method: string, ...args: unknown[]) => {
-      const tx = new sdk.TransactionBuilder(account, {
-        fee: sdk.BASE_FEE,
-        networkPassphrase: config.networkPassphrase,
-      })
-        .addOperation(contract.call(method, ...(args as [])))
-        .setTimeout(30)
-        .build();
-      const sim = await server.simulateTransaction(tx);
-      if ("error" in sim && sim.error) {
-        throw new Error(String(sim.error));
-      }
-      const retval = "result" in sim ? sim.result?.retval : undefined;
-      if (!retval) {
-        throw new Error(`No return value from ${method}()`);
-      }
-      return {
-        latestLedger: sim.latestLedger,
-        value: sdk.scValToNative(retval),
-      };
+    const read = async (id: string, method: string, ...args: sdk.xdr.ScVal[]) => {
+      const tx = new sdk.TransactionBuilder(new sdk.Account(account.accountId(), account.sequenceNumber()), {
+        fee: sdk.BASE_FEE, networkPassphrase: config.networkPassphrase,
+      }).addOperation(new sdk.Contract(id).call(method, ...args)).setTimeout(30).build();
+      const result = await server.simulateTransaction(tx);
+      if ("error" in result) throw new Error(result.error);
+      if (!result.result) throw new Error(`No return value from ${method}.`);
+      return { ledger: result.latestLedger, value: sdk.scValToNative(result.result.retval) };
     };
 
-    const summaryRes = await simulateRead("get_summary");
-    const rawSummary = summaryRes.value as Record<string, unknown>;
-    const summary: VaultSummaryView = {
-      admin: String(rawSummary.admin),
-      token: String(rawSummary.token),
-      frozen: Boolean(rawSummary.frozen),
-      currentBalanceStroops: BigInt(rawSummary.current_balance as bigint | number | string),
-      totalDepositedStroops: BigInt(rawSummary.total_deposited as bigint | number | string),
-      totalWithdrawnStroops: BigInt(rawSummary.total_withdrawn as bigint | number | string),
-      totalAdminWithdrawnStroops: BigInt(
-        rawSummary.total_admin_withdrawn as bigint | number | string
-      ),
-      totalReservedBonusesStroops: BigInt(
-        rawSummary.total_reserved_bonuses as bigint | number | string
-      ),
-      availableForAdminWithdrawStroops: BigInt(
-        rawSummary.available_for_admin_withdraw as bigint | number | string
-      ),
-      memberCount: Number(rawSummary.member_count),
-    };
-
-    const listRes = await simulateRead("list_members");
-    const addresses = (listRes.value as unknown[]).map((addr) => String(addr));
-
-    const members: MemberAllowanceView[] = [];
-    for (const addr of addresses) {
-      const mRes = await simulateRead("get_member", sdk.Address.fromString(addr).toScVal());
-      const raw = mRes.value as Record<string, unknown>;
-      members.push({
-        member: String(raw.member),
-        label: String(raw.label),
-        capPerPeriodStroops: BigInt(raw.cap_per_period as bigint | number | string),
-        periodSeconds: Number(raw.period_seconds),
-        periodStartUnix: Number(raw.period_start),
-        withdrawnInPeriodStroops: BigInt(raw.withdrawn_in_period as bigint | number | string),
-        bonusBalanceStroops: BigInt(raw.bonus_balance as bigint | number | string),
-        paused: Boolean(raw.paused),
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const summaryRead = await read(config.contractId, "get_summary").catch((error: unknown) => {
+        const raw = errorMessage(error);
+        if (getContractErrorCode(raw) === 2) return null;
+        throw error;
       });
+      if (!summaryRead) {
+        return { live: false, reason: decodeContractError("Error(Contract, #2)"), uninitialized: true };
+      }
+      const raw = summaryRead.value;
+      const summary: VaultSummaryView = {
+        admin: raw.admin, token: raw.token, frozen: raw.frozen,
+        currentBalanceStroops: BigInt(raw.current_balance),
+        totalDepositedStroops: BigInt(raw.total_deposited),
+        totalWithdrawnStroops: BigInt(raw.total_withdrawn),
+        totalBonusWithdrawnStroops: raw.total_bonus_withdrawn == null ? null : BigInt(raw.total_bonus_withdrawn),
+        totalAdminWithdrawnStroops: BigInt(raw.total_admin_withdrawn),
+        totalReservedBonusesStroops: BigInt(raw.total_reserved_bonuses),
+        availableForAdminWithdrawStroops: BigInt(raw.available_for_admin_withdraw),
+        memberCount: Number(raw.member_count),
+      };
+      if (summaryRead.ledger < minimumLedger) continue;
+      const [list, decimals, symbol] = await Promise.all([
+        read(config.contractId, "list_members"), read(summary.token, "decimals"), read(summary.token, "symbol"),
+      ]);
+      if ([list, decimals, symbol].some((result) => result.ledger !== summaryRead.ledger)) continue;
+      const addresses: string[] = list.value;
+      const token: TokenDisplay = { decimals: decimals.value, symbol: symbol.value };
+      if (!Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 38 || typeof token.symbol !== "string") {
+        throw new Error("This token has unsupported display metadata.");
+      }
+      if (addresses.length !== summary.memberCount || new Set(addresses).size !== addresses.length) {
+        throw new Error("Vault member registry does not match the on-chain summary.");
+      }
+      const records = await Promise.all(addresses.map(async (address) => {
+        const arg = sdk.Address.fromString(address).toScVal();
+        return Promise.all([
+          read(config.contractId, "get_member", arg), read(config.contractId, "remaining_allowance", arg),
+        ]);
+      }));
+      if (records.some((reads) => reads.some((result) => result.ledger !== summaryRead.ledger))) continue;
+      const members = records.map(([record, remaining], index): MemberAllowanceView => {
+        const member = record.value;
+        if (member.member !== addresses[index]) throw new Error("Member record address does not match the vault registry.");
+        return {
+          member: member.member, label: member.label, paused: member.paused,
+          capPerPeriodStroops: BigInt(member.cap_per_period), periodSeconds: BigInt(member.period_seconds),
+          bonusBalanceStroops: BigInt(member.bonus_balance), remainingAllowanceStroops: BigInt(remaining.value),
+        };
+      });
+      const reservations = members.reduce((total, member) => total + member.bonusBalanceStroops, 0n);
+      if (reservations !== summary.totalReservedBonusesStroops ||
+          summary.currentBalanceStroops - reservations !== summary.availableForAdminWithdrawStroops ||
+          members.some((member) => member.remainingAllowanceStroops < member.bonusBalanceStroops)) {
+        throw new Error("Vault balances and reservations could not be reconciled.");
+      }
+      return { live: true, latestLedger: summaryRead.ledger, summary, members, token };
     }
-
-    return {
-      live: true,
-      latestLedger: summaryRes.latestLedger,
-      summary,
-      members,
-    };
-  } catch (err) {
-    const raw = err instanceof Error ? err.message : String(err);
-    return {
-      live: false,
-      reason: decodeContractError(raw),
-    };
+    return { live: false, reason: "The vault changed ledgers while syncing. Try syncing again." };
+  } catch (error) {
+    const raw = errorMessage(error);
+    return { live: false, reason: decodeContractError(raw), uninitialized: false };
   }
 }

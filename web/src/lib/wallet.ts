@@ -1,98 +1,50 @@
+import freighter from "@stellar/freighter-api";
+
 export interface WalletSession {
   publicKey: string;
-  network: "TESTNET" | "PUBLIC";
-  connected: boolean;
+  network: string;
 }
 
-export const SOROBAN_RPC_URLS = {
-  TESTNET: "https://soroban-testnet.stellar.org",
-  PUBLIC: "https://mainnet.sorobanrpc.com",
-} as const;
 
-interface FreighterWindowApi {
-  requestAccess?: () => Promise<{ address?: string; error?: string } | string>;
-  getAddress?: () => Promise<{ address?: string; error?: string }>;
-  getPublicKey?: () => Promise<string>;
-  signTransaction?: (
-    xdr: string,
-    opts: { networkPassphrase: string; address?: string }
-  ) => Promise<{ signedTxXdr?: string; error?: string } | string>;
-}
-
-function getFreighterApi(): FreighterWindowApi {
-  if (typeof window === "undefined") {
-    throw new Error("Wallet connection is only available in a browser environment.");
+async function requireNetwork(networkPassphrase: string, wallet: typeof freighter) {
+  const result = await wallet.getNetwork();
+  if (result.error) throw new Error(result.error.message || "Freighter could not read its network.");
+  if (result.networkPassphrase !== networkPassphrase) {
+    throw new Error("Switch Freighter to the network configured for this vault.");
   }
-  const win = window as unknown as {
-    freighterApi?: FreighterWindowApi;
-    freighter?: FreighterWindowApi;
-  };
-  const api = win.freighterApi ?? win.freighter;
-  if (!api) {
-    throw new Error(
-      "Freighter wallet extension not detected. Install Freighter and unlock a Stellar Testnet account."
-    );
-  }
-  return api;
+  return result.network;
 }
 
-/**
- * Connect to the Freighter browser wallet, supporting both modern Freighter (requestAccess/getAddress)
- * and legacy getPublicKey() APIs.
- */
 export async function connectFreighterWallet(
-  network: "TESTNET" | "PUBLIC" = "TESTNET"
+  networkPassphrase: string,
+  wallet = freighter
 ): Promise<WalletSession> {
-  const api = getFreighterApi();
-
-  if (api.requestAccess) {
-    const res = await api.requestAccess();
-    if (typeof res === "string" && res) {
-      return { publicKey: res, network, connected: true };
-    }
-    if (res && typeof res === "object") {
-      if (res.error) throw new Error(res.error);
-      if (res.address) return { publicKey: res.address, network, connected: true };
-    }
+  const connection = await wallet.isConnected();
+  if (!connection.isConnected) {
+    throw new Error("Freighter extension not detected. Install and unlock it, then try again.");
   }
-
-  if (api.getAddress) {
-    const res = await api.getAddress();
-    if (res.error) throw new Error(res.error);
-    if (res.address) return { publicKey: res.address, network, connected: true };
-  }
-
-  if (api.getPublicKey) {
-    const publicKey = await api.getPublicKey();
-    if (publicKey) return { publicKey, network, connected: true };
-  }
-
-  throw new Error("Freighter did not return a Stellar public key.");
+  const network = await requireNetwork(networkPassphrase, wallet);
+  const access = await wallet.requestAccess();
+  if (access.error) throw new Error(access.error.message || "Freighter access was declined.");
+  if (!access.address) throw new Error("Freighter did not return an account address.");
+  return { publicKey: access.address, network };
 }
 
-export function getRpcUrl(network: "TESTNET" | "PUBLIC" = "TESTNET"): string {
-  return SOROBAN_RPC_URLS[network];
-}
-
-/**
- * Request a TransactionEnvelope XDR signature from Freighter.
- */
 export async function signTransactionWithFreighter(
   xdr: string,
   networkPassphrase: string,
-  address?: string
+  address: string,
+  wallet = freighter
 ): Promise<string> {
-  const api = getFreighterApi();
-  if (!api.signTransaction) {
-    throw new Error("Freighter signTransaction API is unavailable.");
+  await requireNetwork(networkPassphrase, wallet);
+  const active = await wallet.getAddress();
+  if (active.error || active.address !== address) {
+    throw new Error("The active Freighter account changed. Reconnect the intended account.");
   }
-  const res = await api.signTransaction(xdr, { networkPassphrase, address });
-  if (typeof res === "string") {
-    return res;
+  const result = await wallet.signTransaction(xdr, { networkPassphrase, address });
+  if (result.error) throw new Error(result.error.message || "Freighter declined the signature.");
+  if (!result.signedTxXdr || result.signerAddress !== address) {
+    throw new Error("Freighter did not return a signature from the expected account.");
   }
-  if (res && typeof res === "object") {
-    if (res.error) throw new Error(res.error);
-    if (res.signedTxXdr) return res.signedTxXdr;
-  }
-  throw new Error("Freighter returned an empty signed transaction.");
+  return result.signedTxXdr;
 }

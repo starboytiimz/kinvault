@@ -2,16 +2,19 @@
 
 import React, { useState } from "react";
 import {
-  computeActivePeriodUsed,
-  computeRemainingAllowance,
-  formatUsdc,
+  availableMemberWithdrawal,
+  formatTokenAmount,
+  TokenDisplay,
+  VaultSummaryView,
   MemberAllowanceView,
 } from "../lib/kinvault";
 
 interface MemberWithdrawCardProps {
   member: MemberAllowanceView;
   connectedAddress: string | null;
-  vaultFrozen: boolean;
+  summary: VaultSummaryView;
+  token: TokenDisplay;
+  enabled: boolean;
   busy: boolean;
   onWithdraw: (memberAddress: string, amountUsdc: string) => Promise<void>;
 }
@@ -19,18 +22,17 @@ interface MemberWithdrawCardProps {
 export function MemberWithdrawCard({
   member,
   connectedAddress,
-  vaultFrozen,
+  summary,
+  token,
+  enabled,
   busy,
   onWithdraw,
 }: MemberWithdrawCardProps) {
   const [amountInput, setAmountInput] = useState("25");
-  const nowUnix = Math.floor(Date.now() / 1000);
-  const usedInPeriod = computeActivePeriodUsed(member, nowUnix);
-  const remaining = computeRemainingAllowance(member, nowUnix);
-  const totalBudget = member.capPerPeriodStroops + member.bonusBalanceStroops;
-  const pct = totalBudget > 0n ? Number((remaining * 100n) / totalBudget) : 0;
+  const available = availableMemberWithdrawal(member, summary);
   const isConnectedMember = connectedAddress === member.member;
-  const nextResetIso = new Date((member.periodStartUnix + member.periodSeconds) * 1000).toLocaleString();
+  const disabled = busy || !enabled || !isConnectedMember || available === 0n;
+  const status = summary.frozen ? "Vault frozen" : member.paused ? "Paused" : "Active";
 
   return (
     <div
@@ -59,10 +61,10 @@ export function MemberWithdrawCard({
               fontWeight: 600,
             }}
           >
-            {member.paused ? "Paused" : "Active"}
+            {status}
           </span>
         </div>
-        <span style={{ fontWeight: 700 }}>{formatUsdc(remaining)} remaining</span>
+        <span style={{ fontWeight: 700 }}>{formatTokenAmount(available, token)} available to withdraw</span>
       </div>
 
       <div style={{ fontSize: "0.8rem", color: "#64748b", marginBottom: "0.5rem", wordBreak: "break-all" }}>
@@ -70,28 +72,23 @@ export function MemberWithdrawCard({
       </div>
 
       <div style={{ fontSize: "0.85rem", color: "#334155", marginBottom: "0.5rem", display: "flex", gap: "1rem", flexWrap: "wrap" }}>
-        <span>Cap: {formatUsdc(member.capPerPeriodStroops)} / {Math.round(member.periodSeconds / 3600)}h</span>
-        <span>Withdrawn this period: {formatUsdc(usedInPeriod)}</span>
-        <span>Bonus: {formatUsdc(member.bonusBalanceStroops)}</span>
-        <span>Resets: {nextResetIso}</span>
-      </div>
-
-      <div style={{ height: 8, background: "#e2e8f0", borderRadius: 99, overflow: "hidden", marginBottom: "0.75rem" }}>
-        <div style={{ width: `${Math.min(100, Math.max(0, pct))}%`, height: "100%", background: member.paused || vaultFrozen ? "#94a3b8" : "#0369a1" }} />
+        <span>Cap: {formatTokenAmount(member.capPerPeriodStroops, token)} / {member.periodSeconds.toString()}s</span>
+        <span>Allowance and bonus remaining: {formatTokenAmount(member.remainingAllowanceStroops, token)}</span>
+        <span>Reserved bonus: {formatTokenAmount(member.bonusBalanceStroops, token)}</span>
       </div>
 
       <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
         <input
           type="text"
           inputMode="decimal"
-          aria-label={`Withdraw USDC amount for ${member.label}`}
+          aria-label={`Withdraw token amount for ${member.label}`}
           value={amountInput}
           onChange={(e) => setAmountInput(e.target.value)}
           style={{ padding: "0.45rem", borderRadius: 6, border: "1px solid #cbd5e1", width: 120 }}
         />
         <button
           type="button"
-          disabled={busy || !isConnectedMember}
+          disabled={disabled}
           onClick={() => onWithdraw(member.member, amountInput)}
           style={{
             padding: "0.45rem 0.9rem",
@@ -99,7 +96,7 @@ export function MemberWithdrawCard({
             background: isConnectedMember ? "#0f172a" : "#94a3b8",
             color: "#fff",
             border: "none",
-            cursor: busy || !isConnectedMember ? "not-allowed" : "pointer",
+            cursor: disabled ? "not-allowed" : "pointer",
             fontWeight: 600,
           }}
         >

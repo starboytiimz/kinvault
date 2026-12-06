@@ -1,14 +1,14 @@
 "use client";
 
-import React, { useCallback, useState } from "react";
+import React, { useRef, useState } from "react";
 import {
-  computeActivePeriodUsed,
-  computeRemainingAllowance,
-  formatUsdc,
+  availableMemberWithdrawal,
+  formatTokenAmount,
   isValidContractId,
   isValidStellarPublicKey,
   MemberAllowanceView,
-  parseUsdcToStroops,
+  parseTokenAmount,
+  TokenDisplay,
   VaultSummaryView,
 } from "../lib/kinvault";
 import {
@@ -23,6 +23,7 @@ import {
   buildWithdrawCall,
   ContractCallSpec,
   fetchVaultStateRpc,
+  refreshTransaction,
   SorobanNetworkConfig,
   submitContractCall,
   SubmitResult,
@@ -58,6 +59,9 @@ export default function KinVaultDashboard() {
   const [latestLedger, setLatestLedger] = useState<number | null>(null);
 
   const [busy, setBusy] = useState(false);
+  const actionInFlight = useRef(false);
+  const [uninitialized, setUninitialized] = useState(false);
+  const [token, setToken] = useState<TokenDisplay | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ tone: "info" | "ok" | "error"; text: string } | null>(null);
   const [receipts, setReceipts] = useState<ReceiptItem[]>([]);
 
@@ -76,82 +80,128 @@ export default function KinVaultDashboard() {
     defaultTokenId: tokenIdInput.trim(),
   };
 
-  const syncOnChain = useCallback(
-    async (walletAddr?: string) => {
-      const source = walletAddr ?? session?.publicKey ?? "";
-      setBusy(true);
-      try {
-        const res = await fetchVaultStateRpc(activeConfig, source);
-        if (res.live && res.summary && res.members) {
-          setSummary(res.summary);
-          setMembers(res.members);
-          setLatestLedger(res.latestLedger ?? null);
-          setTokenIdInput(res.summary.token);
-          setStatusBanner({
-            tone: "ok",
-            text: `Synced live Soroban state at ledger #${res.latestLedger} (${res.members.length} active members).`,
-          });
-        } else {
-          setStatusBanner({
-            tone: "error",
-            text: res.reason ?? "Failed to sync on-chain vault state.",
-          });
-        }
-      } finally {
-        setBusy(false);
-      }
-    },
-    [activeConfig, session?.publicKey]
+  const hasPending = receipts.some(({ callSpec, result }) =>
+    result.status === "PENDING" &&
+    (callSpec.contractId === activeConfig.contractId || callSpec.sourceAccount === session?.publicKey)
   );
+  const writable = Boolean(session && summary && token && summary.totalBonusWithdrawnStroops !== null && !hasPending);
+  const isAdmin = Boolean(writable && session?.publicKey === summary?.admin);
+
+  async function runAction<T>(action: () => Promise<T>) {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
+    setBusy(true);
+    try {
+      return await action();
+    } finally {
+      actionInFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  function clearVaultState() {
+    setSummary(null);
+    setMembers([]);
+    setToken(null);
+    setLatestLedger(null);
+    setUninitialized(false);
+  }
+
+  async function syncOnChain(source: string, receipt?: string, minimumLedger = 0) {
+    const res = await fetchVaultStateRpc(activeConfig, source, minimumLedger);
+    if (res.live) {
+      setSummary(res.summary);
+      setMembers(res.members);
+      setToken(res.token);
+      setLatestLedger(res.latestLedger);
+      setUninitialized(false);
+      setTokenIdInput(res.summary.token);
+      const status = res.summary.totalBonusWithdrawnStroops === null
+        ? "This deployment uses an older contract. Use a Stage 1 or newer deployment to submit transactions."
+        : `Synced at ledger #${res.latestLedger}.`;
+      setStatusBanner({ tone: "ok", text: receipt ? `${receipt} ${status}` : status });
+    } else {
+      clearVaultState();
+      setUninitialized(Boolean(res.uninitialized));
+      setStatusBanner({ tone: "error", text: receipt ? `${receipt} Sync failed: ${res.reason}` : res.reason });
+    }
+  }
+
+  function display(amount: bigint) {
+    if (!token) throw new Error("Sync the vault to load its token information.");
+    return formatTokenAmount(amount, token);
+  }
+
+  function parseAmount(input: string) {
+    if (!token) throw new Error("Sync the vault to load its token information.");
+    return parseTokenAmount(input, token.decimals);
+  }
+
+  function showReceipt(label: string, result: SubmitResult) {
+    if (result.status === "CONFIRMED") {
+      setStatusBanner({ tone: "ok", text: `${label} confirmed on ledger #${result.ledger}.` });
+    } else {
+      setStatusBanner({
+        tone: result.status === "PENDING" ? "info" : "error",
+        text: result.error ?? `${label} ${result.status.toLowerCase()}.`,
+      });
+    }
+  }
 
   async function executeContractCall(actionLabel: string, spec: ContractCallSpec) {
-    setBusy(true);
-    setStatusBanner({ tone: "info", text: `Simulating & requesting Freighter signature for ${spec.method}()...` });
-    try {
+    if (!session || spec.sourceAccount !== session.publicKey || hasPending) return;
+    if (spec.method === "init" ? !uninitialized : !writable) return;
+    return runAction(async () => {
+      setStatusBanner({ tone: "info", text: "Preparing the transaction for Freighter." });
       const result = await submitContractCall(activeConfig, spec, signTransactionWithFreighter);
       const item: ReceiptItem = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: crypto.randomUUID(),
         action: spec.method,
         summary: actionLabel,
         callSpec: spec,
         timestamp: new Date().toLocaleTimeString(),
         result,
       };
-      setReceipts((prev) => [item, ...prev]);
-
+      setReceipts((previous) => [item, ...previous]);
+      showReceipt(actionLabel, result);
       if (result.status === "CONFIRMED") {
-        setStatusBanner({
-          tone: "ok",
-          text: `${actionLabel} confirmed on ledger #${result.ledger ?? "?"}. Refreshing on-chain state...`,
-        });
-        await syncOnChain(spec.sourceAccount);
-      } else {
-        setStatusBanner({
-          tone: "error",
-          text: result.error ?? `${spec.method}() ended with status ${result.status}.`,
-        });
+        await syncOnChain(spec.sourceAccount, `${actionLabel} confirmed.`, result.ledger);
       }
-    } finally {
-      setBusy(false);
-    }
+      return result;
+    });
+  }
+
+  async function handleRefreshReceipt(item: ReceiptItem) {
+    await runAction(async () => {
+      const result = await refreshTransaction(activeConfig, item.result);
+      setReceipts((previous) => previous.map((receipt) =>
+        receipt.id === item.id ? { ...receipt, result } : receipt
+      ));
+      showReceipt(item.summary, result);
+      if (result.status === "CONFIRMED" && session && item.callSpec.contractId === activeConfig.contractId) {
+        await syncOnChain(session.publicKey, `${item.summary} confirmed.`, result.ledger);
+      }
+    });
   }
 
   async function handleConnectWallet() {
-    setWalletError(null);
-    try {
-      const next = await connectFreighterWallet("TESTNET");
-      setSession(next);
-      if (isValidContractId(contractId)) {
-        await syncOnChain(next.publicKey);
+    await runAction(async () => {
+      setWalletError(null);
+      try {
+        const next = await connectFreighterWallet(activeConfig.networkPassphrase);
+        setSession(next);
+        if (isValidContractId(contractId)) await syncOnChain(next.publicKey);
+      } catch (err) {
+        setWalletError(err instanceof Error ? err.message : "Failed to connect Freighter.");
       }
-    } catch (err) {
-      setWalletError(err instanceof Error ? err.message : "Failed to connect Freighter wallet.");
-    }
+    });
   }
 
   function handleDisconnectWallet() {
     setSession(null);
     setWalletError(null);
+    clearVaultState();
+    setStatusBanner(null);
   }
 
   async function handleInitVault(e: React.FormEvent) {
@@ -175,9 +225,9 @@ export default function KinVaultDashboard() {
       return;
     }
     try {
-      const stroops = parseUsdcToStroops(fundInput);
+      const stroops = parseAmount(fundInput);
       const spec = buildFundCall(activeConfig.contractId, session.publicKey, stroops);
-      await executeContractCall(`Fund vault with ${formatUsdc(stroops)}`, spec);
+      await executeContractCall(`Fund vault with ${display(stroops)}`, spec);
     } catch (err) {
       setStatusBanner({ tone: "error", text: err instanceof Error ? err.message : "Invalid fund amount." });
     }
@@ -185,7 +235,7 @@ export default function KinVaultDashboard() {
 
   async function handleAddMember(e: React.FormEvent) {
     e.preventDefault();
-    if (!session) {
+    if (!isAdmin || !session) {
       setStatusBanner({ tone: "error", text: "Connect the administrator Freighter wallet first." });
       return;
     }
@@ -195,12 +245,12 @@ export default function KinVaultDashboard() {
       return;
     }
     try {
-      const capStroops = parseUsdcToStroops(newCap);
-      const hours = Number(newPeriodHours);
-      if (!Number.isInteger(hours) || hours < 1) {
-        throw new Error("Period must be an integer number of hours (>= 1).");
+      const capStroops = parseAmount(newCap);
+      if (!/^\d+$/.test(newPeriodHours.trim())) {
+        throw new Error("Enter a whole number of hours.");
       }
-      const periodSeconds = hours * 3600;
+      const hours = BigInt(newPeriodHours.trim());
+      const periodSeconds = hours * 3600n;
       const spec = buildSetMemberCall(
         activeConfig.contractId,
         session.publicKey,
@@ -209,25 +259,25 @@ export default function KinVaultDashboard() {
         capStroops,
         periodSeconds
       );
-      await executeContractCall(
-        `Configure ${newLabel.trim() || "Member"} (${formatUsdc(capStroops)} / ${hours}h)`,
+      const result = await executeContractCall(
+        `Configure ${newLabel.trim() || "Member"} (${display(capStroops)} / ${hours}h)`,
         spec
       );
-      setNewAddr("");
+      if (result?.status === "CONFIRMED") setNewAddr("");
     } catch (err) {
       setStatusBanner({ tone: "error", text: err instanceof Error ? err.message : "Invalid member configuration." });
     }
   }
 
   async function handleToggleFreeze() {
-    if (!session || !summary) return;
+    if (!isAdmin || !session || !summary) return;
     const next = !summary.frozen;
     const spec = buildFreezeCall(activeConfig.contractId, session.publicKey, next);
     await executeContractCall(next ? "Freeze vault" : "Unfreeze vault", spec);
   }
 
   async function handleToggleMemberPause(member: MemberAllowanceView) {
-    if (!session) return;
+    if (!isAdmin || !session) return;
     const next = !member.paused;
     const spec = buildSetMemberPausedCall(activeConfig.contractId, session.publicKey, member.member, next);
     await executeContractCall(
@@ -237,30 +287,30 @@ export default function KinVaultDashboard() {
   }
 
   async function handleReleaseBonus(member: MemberAllowanceView) {
-    if (!session) return;
+    if (!isAdmin || !session) return;
     try {
       const raw = bonusInputs[member.member] ?? "10";
-      const stroops = parseUsdcToStroops(raw);
+      const stroops = parseAmount(raw);
       const spec = buildReleaseBonusCall(activeConfig.contractId, session.publicKey, member.member, stroops);
-      await executeContractCall(`Release ${formatUsdc(stroops)} bonus to ${member.label}`, spec);
+      await executeContractCall(`Release ${display(stroops)} bonus to ${member.label}`, spec);
     } catch (err) {
       setStatusBanner({ tone: "error", text: err instanceof Error ? err.message : "Invalid bonus amount." });
     }
   }
 
   async function handleRemoveMember(member: MemberAllowanceView) {
-    if (!session) return;
+    if (!isAdmin || !session) return;
     const spec = buildRemoveMemberCall(activeConfig.contractId, session.publicKey, member.member);
     await executeContractCall(`Remove member ${member.label}`, spec);
   }
 
   async function handleAdminWithdraw(e: React.FormEvent) {
     e.preventDefault();
-    if (!session) return;
+    if (!isAdmin || !session) return;
     try {
-      const stroops = parseUsdcToStroops(adminWithdrawInput);
+      const stroops = parseAmount(adminWithdrawInput);
       const spec = buildAdminWithdrawCall(activeConfig.contractId, session.publicKey, stroops);
-      await executeContractCall(`Admin withdraw ${formatUsdc(stroops)} unreserved`, spec);
+      await executeContractCall(`Admin withdraw ${display(stroops)} unreserved`, spec);
     } catch (err) {
       setStatusBanner({ tone: "error", text: err instanceof Error ? err.message : "Invalid admin withdraw amount." });
     }
@@ -272,9 +322,14 @@ export default function KinVaultDashboard() {
       return;
     }
     try {
-      const stroops = parseUsdcToStroops(amountUsdc);
-      const spec = buildWithdrawCall(activeConfig.contractId, memberAddress, stroops);
-      await executeContractCall(`Member withdraw ${formatUsdc(stroops)}`, spec);
+      const stroops = parseAmount(amountUsdc);
+      const member = members.find((candidate) => candidate.member === session.publicKey);
+      if (!writable || !member || memberAddress !== member.member || !summary) return;
+      if (stroops > availableMemberWithdrawal(member, summary)) {
+        throw new Error("The amount exceeds the withdrawal available at the last sync.");
+      }
+      const spec = buildWithdrawCall(activeConfig.contractId, session.publicKey, stroops);
+      await executeContractCall(`Member withdraw ${display(stroops)}`, spec);
     } catch (err) {
       setStatusBanner({ tone: "error", text: err instanceof Error ? err.message : "Invalid withdraw amount." });
     }
@@ -288,23 +343,21 @@ export default function KinVaultDashboard() {
     ? "Household Member"
     : "Connected Account";
 
-  const isAdmin = Boolean(session && summary && session.publicKey === summary.admin);
-
   return (
     <main style={{ maxWidth: 960, margin: "2rem auto", fontFamily: "system-ui, sans-serif", padding: "0 1rem" }}>
       <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "1rem", marginBottom: "1rem", flexWrap: "wrap" }}>
         <div>
           <h1 style={{ margin: 0 }}>KinVault</h1>
           <p style={{ margin: "0.25rem 0 0", color: "#475569" }}>
-            On-chain household SEP-41 allowance vault on Stellar Soroban (Testnet)
+            Household allowance vault on Stellar
           </p>
         </div>
-        <div style={{ display: "flex", gap: "0.5rem" }}>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !session}
             aria-label="Sync on-chain vault summary from Soroban RPC"
-            onClick={() => syncOnChain()}
+            onClick={() => { if (session) void runAction(() => syncOnChain(session.publicKey)); }}
             style={{
               padding: "0.55rem 0.9rem",
               borderRadius: 8,
@@ -342,7 +395,7 @@ export default function KinVaultDashboard() {
         aria-label="Network and contract configuration"
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))",
           gap: "0.75rem",
           padding: "0.85rem 1rem",
           marginBottom: "1rem",
@@ -360,7 +413,13 @@ export default function KinVaultDashboard() {
             type="text"
             placeholder="C... (deployed KinVault contract)"
             value={contractId}
-            onChange={(e) => setContractId(e.target.value)}
+            disabled={busy}
+            onChange={(e) => {
+              setContractId(e.target.value);
+              setTokenIdInput(TESTNET_CONFIG.defaultTokenId ?? "");
+              clearVaultState();
+              setStatusBanner(null);
+            }}
             style={{ width: "100%", boxSizing: "border-box", padding: "0.45rem", borderRadius: 6, border: "1px solid #cbd5e1", fontFamily: "monospace", fontSize: "0.82rem" }}
           />
         </div>
@@ -373,6 +432,7 @@ export default function KinVaultDashboard() {
             type="text"
             placeholder="C... (Testnet USDC SAC)"
             value={tokenIdInput}
+            disabled={busy || Boolean(summary)}
             onChange={(e) => setTokenIdInput(e.target.value)}
             style={{ width: "100%", boxSizing: "border-box", padding: "0.45rem", borderRadius: 6, border: "1px solid #cbd5e1", fontFamily: "monospace", fontSize: "0.82rem" }}
           />
@@ -392,7 +452,7 @@ export default function KinVaultDashboard() {
         onDisconnect={handleDisconnectWallet}
       />
 
-      <VaultStatsBanner summary={summary} latestLedger={latestLedger} />
+      <VaultStatsBanner summary={summary} latestLedger={latestLedger} token={token} />
 
       {statusBanner && (
         <div
@@ -456,32 +516,32 @@ export default function KinVaultDashboard() {
 
       {activeTab === "parent" && (
         <section style={{ display: "grid", gap: "1rem" }}>
-          {!summary && (
+          {uninitialized && (
             <form
               onSubmit={handleInitVault}
               style={{ border: "1px solid #e2e8f0", borderRadius: 10, padding: "1rem", background: "#fff" }}
             >
-              <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>1. Initialize Vault (First-Time Setup)</h2>
+              <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Initialize vault</h2>
               <p style={{ margin: "0 0 0.75rem", fontSize: "0.85rem", color: "#475569" }}>
                 If this contract has not been initialized yet, connect the administrator wallet and call <code>init(admin, token)</code>.
               </p>
               <button
                 type="submit"
-                disabled={busy || !session}
-                style={{ padding: "0.45rem 1rem", borderRadius: 6, background: "#0f172a", color: "#fff", border: "none", cursor: busy || !session ? "not-allowed" : "pointer", fontWeight: 600 }}
+                disabled={busy || !session || hasPending}
+                style={{ padding: "0.45rem 1rem", borderRadius: 6, background: "#0f172a", color: "#fff", border: "none", cursor: busy || !session || hasPending ? "not-allowed" : "pointer", fontWeight: 600 }}
               >
                 Initialize Vault On-Chain
               </button>
             </form>
           )}
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "1rem" }}>
             <form
               onSubmit={handleFundVault}
               style={{ border: "1px solid #e2e8f0", borderRadius: 10, padding: "1rem", background: "#fff" }}
             >
               <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Fund Vault (SEP-41 Token)</h2>
-              <div style={{ display: "flex", gap: "0.5rem" }}>
+              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -492,8 +552,8 @@ export default function KinVaultDashboard() {
                 />
                 <button
                   type="submit"
-                  disabled={busy || !session}
-                  style={{ padding: "0.45rem 1rem", borderRadius: 6, background: "#0369a1", color: "#fff", border: "none", cursor: busy || !session ? "not-allowed" : "pointer", fontWeight: 600 }}
+                  disabled={busy || !writable}
+                  style={{ padding: "0.45rem 1rem", borderRadius: 6, background: "#0369a1", color: "#fff", border: "none", cursor: busy || !writable ? "not-allowed" : "pointer", fontWeight: 600 }}
                 >
                   Deposit On-Chain
                 </button>
@@ -505,7 +565,7 @@ export default function KinVaultDashboard() {
               style={{ border: "1px solid #e2e8f0", borderRadius: 10, padding: "1rem", background: "#fff" }}
             >
               <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Admin Reclaim Unreserved Funds</h2>
-              <div style={{ display: "flex", gap: "0.5rem" }}>
+              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -516,8 +576,8 @@ export default function KinVaultDashboard() {
                 />
                 <button
                   type="submit"
-                  disabled={busy || !session}
-                  style={{ padding: "0.45rem 1rem", borderRadius: 6, background: "#334155", color: "#fff", border: "none", cursor: busy || !session ? "not-allowed" : "pointer", fontWeight: 600 }}
+                  disabled={busy || !isAdmin}
+                  style={{ padding: "0.45rem 1rem", borderRadius: 6, background: "#334155", color: "#fff", border: "none", cursor: busy || !isAdmin ? "not-allowed" : "pointer", fontWeight: 600 }}
                 >
                   Reclaim Unreserved
                 </button>
@@ -530,7 +590,7 @@ export default function KinVaultDashboard() {
             style={{ border: "1px solid #e2e8f0", borderRadius: 10, padding: "1rem", background: "#fff", display: "grid", gap: "0.6rem" }}
           >
             <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Configure Household Member Allowance</h2>
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 1.2fr 1fr 1fr", gap: "0.5rem" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 130px), 1fr))", gap: "0.5rem" }}>
               <input
                 placeholder="Member Stellar G... Public Key"
                 value={newAddr}
@@ -563,8 +623,8 @@ export default function KinVaultDashboard() {
             <div>
               <button
                 type="submit"
-                disabled={busy || !session}
-                style={{ padding: "0.45rem 1rem", borderRadius: 6, background: "#0f172a", color: "#fff", border: "none", cursor: busy || !session ? "not-allowed" : "pointer", fontWeight: 600 }}
+                disabled={busy || !isAdmin}
+                style={{ padding: "0.45rem 1rem", borderRadius: 6, background: "#0f172a", color: "#fff", border: "none", cursor: busy || !isAdmin ? "not-allowed" : "pointer", fontWeight: 600 }}
               >
                 Save Member On-Chain
               </button>
@@ -578,9 +638,6 @@ export default function KinVaultDashboard() {
               </p>
             ) : (
               members.map((m) => {
-                const now = Math.floor(Date.now() / 1000);
-                const avail = computeRemainingAllowance(m, now);
-                const used = computeActivePeriodUsed(m, now);
                 return (
                   <div
                     key={m.member}
@@ -612,7 +669,7 @@ export default function KinVaultDashboard() {
                           <code>{m.member}</code>
                         </div>
                         <div style={{ fontSize: "0.85rem", color: "#334155", marginTop: 4 }}>
-                          Cap: {formatUsdc(m.capPerPeriodStroops)} / {Math.round(m.periodSeconds / 3600)}h · Used: {formatUsdc(used)} · Bonus: {formatUsdc(m.bonusBalanceStroops)} · Remaining: <strong>{formatUsdc(avail)}</strong>
+                          Cap: {display(m.capPerPeriodStroops)} / {m.periodSeconds.toString()}s · Bonus: {display(m.bonusBalanceStroops)} · Allowance and bonus remaining: <strong>{display(m.remainingAllowanceStroops)}</strong>
                         </div>
                       </div>
                       <div style={{ display: "flex", gap: "0.4rem", alignItems: "center", flexWrap: "wrap" }}>
@@ -626,25 +683,25 @@ export default function KinVaultDashboard() {
                         />
                         <button
                           type="button"
-                          disabled={busy || !session}
+                          disabled={busy || !isAdmin}
                           onClick={() => handleReleaseBonus(m)}
-                          style={{ padding: "0.35rem 0.7rem", borderRadius: 6, border: "1px solid #cbd5e1", background: "#f8fafc", cursor: busy || !session ? "not-allowed" : "pointer" }}
+                          style={{ padding: "0.35rem 0.7rem", borderRadius: 6, border: "1px solid #cbd5e1", background: "#f8fafc", cursor: busy || !isAdmin ? "not-allowed" : "pointer" }}
                         >
                           +Bonus
                         </button>
                         <button
                           type="button"
-                          disabled={busy || !session}
+                          disabled={busy || !isAdmin}
                           onClick={() => handleToggleMemberPause(m)}
-                          style={{ padding: "0.35rem 0.7rem", borderRadius: 6, border: "1px solid #cbd5e1", background: m.paused ? "#dcfce7" : "#fef3c7", cursor: busy || !session ? "not-allowed" : "pointer" }}
+                          style={{ padding: "0.35rem 0.7rem", borderRadius: 6, border: "1px solid #cbd5e1", background: m.paused ? "#dcfce7" : "#fef3c7", cursor: busy || !isAdmin ? "not-allowed" : "pointer" }}
                         >
                           {m.paused ? "Unpause" : "Pause"}
                         </button>
                         <button
                           type="button"
-                          disabled={busy || !session}
+                          disabled={busy || !isAdmin}
                           onClick={() => handleRemoveMember(m)}
-                          style={{ padding: "0.35rem 0.7rem", borderRadius: 6, border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", cursor: busy || !session ? "not-allowed" : "pointer" }}
+                          style={{ padding: "0.35rem 0.7rem", borderRadius: 6, border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", cursor: busy || !isAdmin ? "not-allowed" : "pointer" }}
                         >
                           Remove
                         </button>
@@ -660,7 +717,7 @@ export default function KinVaultDashboard() {
 
       {activeTab === "member" && (
         <section style={{ display: "grid", gap: "1rem" }}>
-          {members.length === 0 ? (
+          {!summary || !token || members.length === 0 ? (
             <p style={{ color: "#64748b" }}>
               No active members synced from Soroban. Connect a wallet and click &quot;Sync On-Chain State&quot;.
             </p>
@@ -670,7 +727,9 @@ export default function KinVaultDashboard() {
                 key={m.member}
                 member={m}
                 connectedAddress={session?.publicKey ?? null}
-                vaultFrozen={summary?.frozen ?? false}
+                summary={summary}
+                token={token}
+                enabled={writable}
                 busy={busy}
                 onWithdraw={handleMemberWithdraw}
               />
@@ -696,8 +755,8 @@ export default function KinVaultDashboard() {
                         fontSize: "0.75rem",
                         padding: "0.1rem 0.45rem",
                         borderRadius: 99,
-                        background: r.result.status === "CONFIRMED" ? "#dcfce7" : "#fee2e2",
-                        color: r.result.status === "CONFIRMED" ? "#15803d" : "#b91c1c",
+                        background: r.result.status === "CONFIRMED" ? "#dcfce7" : r.result.status === "PENDING" ? "#fef3c7" : "#fee2e2",
+                        color: r.result.status === "CONFIRMED" ? "#15803d" : r.result.status === "PENDING" ? "#854d0e" : "#b91c1c",
                         fontWeight: 600,
                       }}
                     >
@@ -710,7 +769,7 @@ export default function KinVaultDashboard() {
                 {r.result.explorerUrl && r.result.txHash && (
                   <p style={{ margin: "0.25rem 0", fontSize: "0.82rem" }}>
                     Tx:{" "}
-                    <a href={r.result.explorerUrl} target="_blank" rel="noreferrer" style={{ color: "#0369a1" }}>
+                    <a href={r.result.explorerUrl} target="_blank" rel="noreferrer" style={{ color: "#0369a1", overflowWrap: "anywhere" }}>
                       {r.result.txHash}
                     </a>
                   </p>
@@ -719,6 +778,11 @@ export default function KinVaultDashboard() {
                   <p style={{ margin: "0.25rem 0", fontSize: "0.85rem", color: "#b91c1c" }}>
                     {r.result.error}
                   </p>
+                )}
+                {r.result.status === "PENDING" && (
+                  <button type="button" disabled={busy} onClick={() => handleRefreshReceipt(r)}>
+                    Check confirmation
+                  </button>
                 )}
                 <pre style={{ margin: 0, fontSize: "0.76rem", background: "#f8fafc", padding: "0.5rem", borderRadius: 6, overflowX: "auto" }}>
                   {JSON.stringify(r.callSpec, null, 2)}

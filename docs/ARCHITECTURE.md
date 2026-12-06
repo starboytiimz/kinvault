@@ -17,11 +17,13 @@ KinVault consists of two components:
   - `token: Address` — SEP-41 token contract ID (e.g., Stellar USDC SAC).
   - `frozen: bool` — Global emergency halt flag for member withdrawals.
   - `total_deposited: i128` — Cumulative token units deposited via `fund()`.
-  - `total_withdrawn: i128` — Cumulative token units withdrawn by members via `withdraw()`.
+  - `total_withdrawn: i128` — Cumulative member payouts, including bonus portions.
+  - `total_bonus_withdrawn: i128` — Cumulative bonus portions paid to members.
   - `total_admin_withdrawn: i128` — Cumulative unreserved token units reclaimed via `admin_withdraw()`.
   - `total_reserved_bonuses: i128` — Sum of `bonus_balance` across all currently active members.
 - `DataKey::MemberList` -> `Vec<Address>`:
-  - Active member address registry kept strictly synchronized with persistent `DataKey::Member(Address)` entries on `set_member` and `remove_member`.
+  - Active member address registry kept synchronized with persistent `DataKey::Member(Address)` entries on `set_member` and `remove_member`.
+- `DataKey::LastMemberTtlRefresh` stores the ledger sequence of the last full member TTL refresh.
 
 ### Persistent Storage
 - `DataKey::Member(Address)` -> `MemberAllowance`:
@@ -36,63 +38,49 @@ KinVault consists of two components:
 
 ---
 
-## 3. Financial Model (Option A: Shared-Pool Permissions + Backed Reserved Bonuses)
+## 3. Financial model
 
-- **Rolling Allowances (`cap_per_period`)** are **withdrawal permissions** on a shared household pool, not locked per-member escrow. Multiple household members may have caps whose sum exceeds the current vault balance. If liquidity is insufficient at withdrawal time, `withdraw()` fails cleanly with `VaultError::InsufficientVaultBalance` (`#9`) without mutating state.
-- **Bonuses (`bonus_balance`)** are **backed obligations**:
-  - `release_bonus(member, bonus)` requires `vault_balance >= total_reserved_bonuses + bonus`, returning `VaultError::InsufficientVaultBalance` (`#9`) otherwise.
-  - `withdraw(member, amount)` consumes rolling period remainder first, then `bonus_balance`, decrementing `total_reserved_bonuses` by the exact bonus portion consumed.
-  - `admin_withdraw(amount)` is capped at `max(0, vault_balance - total_reserved_bonuses)`, returning `VaultError::InsufficientUnreservedBalance` (`#11`) if an admin attempts to sweep funds reserved for active member bonuses.
-  - `remove_member(member)` releases the removed member's unspent `bonus_balance` from `total_reserved_bonuses`.
-- **Units:** Every `i128` amount is in the SEP-41 token's smallest integer unit (for 7-decimal Stellar USDC, `1.00 USDC = 10_000_000`). No floating-point arithmetic is used in contract or frontend parsing.
+Allowances draw from the unreserved shared pool. A member can also draw from their own backed bonus. Both regular member payouts and administrative payouts preserve the funds backing other obligations. The administrator can recover unreserved funds while frozen. See the [accounting model](ACCOUNTING_MODEL.md) for fields, equations and failure rules.
 
----
+## 4. Rolling periods
 
-## 4. Rolling Period Calculation
-
-At ledger timestamp `now = env.ledger().timestamp()`:
-- If `now >= period_start.saturating_add(period_seconds)`:
-  - The period has elapsed. In `withdraw()`, `period_start` resets to `now` and `withdrawn_in_period` resets to `0`.
-  - In `remaining_allowance()`, effective used amount is treated as `0`.
-- Otherwise, `period_rem = if cap_per_period > used { cap_per_period - used } else { 0 }`.
-- Total withdrawable is `period_rem.checked_add(bonus_balance)`.
-- Lowering `cap_per_period` via `update_cap` below `withdrawn_in_period` clamps `period_rem` to `0` without underflow while preserving `bonus_balance`.
-
----
+A period expires once elapsed ledger seconds reach the configured length. The next successful withdrawal starts a new period. Reads use zero effective spending once the period has elapsed. Lowering the cap below recorded spending leaves the regular remainder at zero until reset or a later cap increase. Bonus spending does not use the period cap. `next_reset_timestamp` uses checked addition to report the deadline.
 
 ## 5. Authorization Matrix
 
-| Entrypoint | Required Auth | Notes |
-|---|---|---|
-| `init(admin, token)` | `admin.require_auth()` | Rejects double-init (`#1`) and `token == current_contract_address()` (`#12`). |
-| `fund(from, amount)` | `from.require_auth()` | Any account (admin or family member/relative) can fund the vault. |
-| `set_member`, `remove_member`, `set_frozen`, `set_member_paused`, `release_bonus`, `update_cap`, `update_member_label`, `admin_withdraw`, `transfer_admin` | `cfg.admin.require_auth()` | Enforced by Soroban host auth; unauthorized callers trap with `Error(Auth, InvalidAction)`. |
-| `withdraw(member, amount)` | `member.require_auth()` | Only the member's own wallet can withdraw their allowance. |
-| `get_vault`, `get_member`, `vault_balance`, `available_for_admin_withdraw`, `remaining_allowance`, `list_members`, `get_summary`, `next_reset_timestamp`, `is_member`, `member_count` | None (read-only) | Inspectable via Soroban RPC simulation. |
+| Entrypoint | Classification | Required authorization and token calls |
+| --- | --- | --- |
+| `init` | Privileged initialization | The proposed administrator signs. Only the first successful initialization sets the administrator and token. |
+| `fund` | Funder-authorized token interaction | The funder signs the vault call and resulting SEP-41 transfer. |
+| `set_member`, `remove_member`, `set_frozen`, `set_member_paused`, `update_cap`, `update_member_label` | Administrator action | The current administrator signs. |
+| `release_bonus` | Administrator action and token balance read | The current administrator signs. |
+| `admin_withdraw` | Administrator-authorized token interaction | The current administrator signs. The vault transfers its tokens to that administrator. |
+| `transfer_admin` | Privileged administrator transfer | The current administrator signs. The change takes effect immediately. |
+| `withdraw` | Member-authorized token interaction | The named member signs. The vault transfers its tokens to that member. |
+| `get_vault`, `get_member`, `remaining_allowance`, `list_members`, `next_reset_timestamp`, `is_member`, `member_count` | Public read | No authorization required. |
+| `vault_balance`, `available_for_admin_withdraw`, `get_summary` | Public read with SEP-41 balance call | No authorization required. |
 
----
+The vault cannot be its own token, administrator, funder or registered member.
 
-## 6. Storage TTL Lifecycle
+## 6. Storage TTL lifecycle
 
-Constants in `contracts/kinvault/src/lib.rs`:
-- `TTL_THRESHOLD = 50_000` ledgers (~2.9 days at ~5s/ledger)
-- `TTL_EXTEND_TO = 200_000` ledgers (~11.5 days at ~5s/ledger)
+Initialization and all successful mutations extend instance and code TTL when they approach the renewal threshold. Member writes extend the affected persistent key. Successful mutations also renew all active member keys on a ledger-based schedule, so an active vault keeps idle member records and their bonus liabilities live. Removal prunes a key before the renewal can reach it.
 
-Every mutating entrypoint extends instance storage TTL (`extend_instance_ttl`), and every entrypoint creating or mutating a `DataKey::Member(Address)` record (`set_member`, `set_member_paused`, `release_bonus`, `withdraw`, `update_cap`, `update_member_label`) extends that persistent entry's TTL (`extend_member_ttl`).
+The extension target is 200,000 ledgers, capped by the network maximum. The threshold is the smaller of 50,000 ledgers and half the effective target. Public reads leave TTL unchanged. Periodic full renewal costs increase with the number of members. Idle vaults can still archive and require ledger restoration before use. This contract does not manage the storage TTL of the separate token contract. [Soroban SDK 29.0.1 storage source](https://github.com/stellar/rs-soroban-sdk/blob/v29.0.1/soroban-sdk/src/storage.rs), [Stellar state archival](https://developers.stellar.org/docs/learn/fundamentals/contract-development/storage/state-archival).
 
-**Limitation:** Soroban persistent entries still require periodic on-chain interaction (or external ledger TTL bump transactions) if a vault or member sits completely idle longer than `TTL_EXTEND_TO` ledgers.
+## 7. Events
 
----
-
-## 7. Events (`contracts/kinvault/src/events.rs`)
-
-All mutating entrypoints emit typed `#[contractevent]` records:
-`VaultInitialized`, `VaultFunded`, `MemberConfigured`, `MemberRemoved` (includes `released_bonus`), `VaultFreezeChanged`, `MemberPauseChanged`, `BonusReleased`, `AllowanceWithdrawn`, `AdminWithdrawn`, `AdminTransferred` (includes `old_admin` and `new_admin`), `CapUpdated`, `MemberLabelUpdated`.
-
----
+Every successful mutation emits a typed contract event. `AllowanceWithdrawn.amount` is the full member payout. A payout with a bonus portion also emits `BonusWithdrawn.amount` for that portion. Indexers can subtract the latter from the former to obtain the regular portion. `MemberRemoved.released_bonus` records the unpaid obligation canceled at removal. `MemberConfigured` includes the cap and period. `AdminTransferred` records both administrator addresses, and `MemberLabelUpdated` identifies the member and administrator without duplicating the label.
 
 ## 8. Frontend Interaction Path (`web/`)
 
-1. **Wallet connection (`web/src/lib/wallet.ts`):** Connects Freighter (`requestAccess`/`getAddress` with legacy `getPublicKey` fallback) and lifts `WalletSession` into `web/src/app/page.tsx`.
-2. **State sync (`fetchVaultStateRpc` in `web/src/lib/soroban.ts`):** Simulates `get_summary()`, `list_members()`, and `get_member(addr)` against Soroban RPC and decodes `ScVal` via `scValToNative`.
-3. **Transaction submission (`submitContractCall` in `web/src/lib/soroban.ts`):** Builds `Contract.call(...)`, simulates & prepares via `server.prepareTransaction(tx)`, requests signature from Freighter, broadcasts via `server.sendTransaction`, polls `server.getTransaction(hash)` until `SUCCESS`/`FAILED`, decodes `VaultError` codes (`#1`–`#12`) on failure, and re-syncs on-chain state on `CONFIRMED`.
+1. **Wallet connection.** The Freighter extension SDK requests access. KinVault checks the wallet network on connect and before signing. It checks the selected account and returned signer before submitting.
+2. **State sync.** Soroban RPC simulations read the summary, active member list, member records, remaining allowances, and the token's decimals and symbol. The dashboard requires the reads to agree on a ledger and checks the reservation totals. A contract ID change invalidates the previous snapshot.
+3. **Transaction submission.** The application builds and prepares typed XDR with the Stellar SDK. It checks that the wallet signed the prepared envelope, submits it through RPC, and polls for a ledger result. It refreshes balances only after confirmation. A receipt with unknown status keeps its transaction hash for a manual status check.
+4. **Older deployments.** A compatible summary includes the cumulative bonus payout field. A readable summary without that field stays read-only. Replacing a deployment is a separate operation.
+
+## 9. Token errors and deployment compatibility
+
+Recoverable token transfer failures return `TokenTransferFailed` (#14) from `fund`, `withdraw` and `admin_withdraw`. This keeps the configured token's error codes from being interpreted as KinVault accounting errors. Soroban diagnostic events can still provide the inner token error.
+
+Stage 1 adds a required field to the persisted `VaultConfig` and returned `VaultSummary`, adds an instance key, and changes member configuration, label update and freeze events. It adds `ArithmeticUnderflow` (#13). The previous config cannot be decoded as the new layout. KinVault has no in-place upgrade or migration entrypoint. Existing instances keep their existing behavior. Use a fresh deployment to run Stage 1. Historical bonus payouts would need to be reconstructed from reliable evidence before any future migration could preserve the new cumulative counter.
