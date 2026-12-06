@@ -9,9 +9,9 @@ mod test;
 
 use errors::VaultError;
 use events::{
-    AdminTransferred, AdminWithdrawn, AllowanceWithdrawn, BonusReleased, CapUpdated,
-    MemberConfigured, MemberLabelUpdated, MemberPauseChanged, MemberRemoved, VaultFreezeChanged,
-    VaultFunded, VaultInitialized,
+    AdminTransferred, AdminWithdrawn, AllowanceWithdrawn, BonusReleased, BonusWithdrawn,
+    CapUpdated, MemberConfigured, MemberLabelUpdated, MemberPauseChanged, MemberRemoved,
+    VaultFreezeChanged, VaultFunded, VaultInitialized,
 };
 use soroban_sdk::{contract, contractimpl, token, Address, Env, String, Vec};
 use types::{DataKey, MemberAllowance, VaultConfig, VaultSummary};
@@ -20,16 +20,30 @@ pub const MIN_PERIOD_SECONDS: u64 = 3600; // 1 hour minimum rolling window
 pub const TTL_THRESHOLD: u32 = 50_000;
 pub const TTL_EXTEND_TO: u32 = 200_000;
 
-fn extend_instance_ttl(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+fn refresh_vault_ttl(env: &Env) {
+    let instance = env.storage().instance();
+    let target = TTL_EXTEND_TO.min(env.storage().max_ttl());
+    let threshold = TTL_THRESHOLD.min(target / 2);
+    instance.extend_ttl(threshold, target);
+
+    // Refresh the whole registry periodically so an idle member stays live
+    // as long as the household continues using the vault.
+    let now = env.ledger().sequence();
+    let last_refresh: Option<u32> = instance.get(&DataKey::LastMemberTtlRefresh);
+    if last_refresh.is_none_or(|last| now.saturating_sub(last) >= target - threshold) {
+        let persistent = env.storage().persistent();
+        for member in load_member_list(env).iter() {
+            persistent.extend_ttl(&DataKey::Member(member), target, target);
+        }
+        instance.set(&DataKey::LastMemberTtlRefresh, &now);
+    }
 }
 
-fn extend_member_ttl(env: &Env, key: &DataKey) {
+fn extend_member_ttl(env: &Env, key: &DataKey, threshold: u32) {
+    let target = TTL_EXTEND_TO.min(env.storage().max_ttl());
     env.storage()
         .persistent()
-        .extend_ttl(key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        .extend_ttl(key, threshold.min(target), target);
 }
 
 fn load_config(env: &Env) -> Result<VaultConfig, VaultError> {
@@ -46,12 +60,35 @@ fn load_member_list(env: &Env) -> Vec<Address> {
         .unwrap_or_else(|| Vec::new(env))
 }
 
-fn compute_period_remaining(cap_per_period: i128, used: i128) -> i128 {
-    if cap_per_period > used {
-        cap_per_period - used
-    } else {
-        0
+fn subtract_amount(balance: i128, amount: i128) -> Result<i128, VaultError> {
+    if amount < 0 || balance < amount {
+        return Err(VaultError::ArithmeticUnderflow);
     }
+    balance
+        .checked_sub(amount)
+        .ok_or(VaultError::ArithmeticUnderflow)
+}
+
+fn period_elapsed(allowance: &MemberAllowance, now: u64) -> bool {
+    now.checked_sub(allowance.period_start)
+        .is_some_and(|elapsed| elapsed >= allowance.period_seconds)
+}
+
+fn compute_period_remaining(cap_per_period: i128, used: i128) -> Result<i128, VaultError> {
+    subtract_amount(cap_per_period, used.min(cap_per_period))
+}
+
+fn transfer_tokens(
+    client: &token::Client<'_>,
+    from: &Address,
+    to: &Address,
+    amount: i128,
+) -> Result<(), VaultError> {
+    // The token contract's error numbers overlap with KinVault's public errors.
+    client
+        .try_transfer(from, to, &amount)
+        .map_err(|_| VaultError::TokenTransferFailed)?
+        .map_err(|_| VaultError::TokenTransferFailed)
 }
 
 #[contract]
@@ -66,7 +103,7 @@ impl KinVaultContract {
         if env.storage().instance().has(&DataKey::Config) {
             return Err(VaultError::AlreadyInitialized);
         }
-        if token == env.current_contract_address() {
+        if token == env.current_contract_address() || admin == env.current_contract_address() {
             return Err(VaultError::InvalidAddress);
         }
         admin.require_auth();
@@ -77,6 +114,7 @@ impl KinVaultContract {
             frozen: false,
             total_deposited: 0,
             total_withdrawn: 0,
+            total_bonus_withdrawn: 0,
             total_admin_withdrawn: 0,
             total_reserved_bonuses: 0,
         };
@@ -84,7 +122,7 @@ impl KinVaultContract {
         env.storage()
             .instance()
             .set(&DataKey::MemberList, &Vec::<Address>::new(&env));
-        extend_instance_ttl(&env);
+        refresh_vault_ttl(&env);
 
         VaultInitialized { admin, token }.publish(&env);
         Ok(())
@@ -95,6 +133,9 @@ impl KinVaultContract {
         if amount <= 0 {
             return Err(VaultError::InvalidAmount);
         }
+        if from == env.current_contract_address() {
+            return Err(VaultError::InvalidAddress);
+        }
         from.require_auth();
 
         let mut cfg = load_config(&env)?;
@@ -104,11 +145,11 @@ impl KinVaultContract {
             .ok_or(VaultError::ArithmeticOverflow)?;
 
         let client = token::Client::new(&env, &cfg.token);
-        client.transfer(&from, env.current_contract_address(), &amount);
+        transfer_tokens(&client, &from, &env.current_contract_address(), amount)?;
 
         cfg.total_deposited = new_total_deposited;
         env.storage().instance().set(&DataKey::Config, &cfg);
-        extend_instance_ttl(&env);
+        refresh_vault_ttl(&env);
 
         VaultFunded { from, amount }.publish(&env);
         Ok(client.balance(&env.current_contract_address()))
@@ -127,6 +168,9 @@ impl KinVaultContract {
         }
         if period_seconds < MIN_PERIOD_SECONDS {
             return Err(VaultError::InvalidPeriod);
+        }
+        if member == env.current_contract_address() {
+            return Err(VaultError::InvalidAddress);
         }
 
         let cfg = load_config(&env)?;
@@ -156,18 +200,20 @@ impl KinVaultContract {
         };
 
         env.storage().persistent().set(&key, &allowance);
-        extend_member_ttl(&env, &key);
+        // A new entry needs enough TTL to reach the next registry refresh.
+        extend_member_ttl(&env, &key, TTL_EXTEND_TO);
 
         let mut list = load_member_list(&env);
         if !list.contains(&member) {
             list.push_back(member.clone());
             env.storage().instance().set(&DataKey::MemberList, &list);
         }
-        extend_instance_ttl(&env);
+        refresh_vault_ttl(&env);
 
         MemberConfigured {
             member,
             cap_per_period,
+            period_seconds,
         }
         .publish(&env);
         Ok(())
@@ -187,13 +233,8 @@ impl KinVaultContract {
             .ok_or(VaultError::MemberNotFound)?;
 
         let released_bonus = allowance.bonus_balance;
-        if released_bonus > 0 {
-            cfg.total_reserved_bonuses = cfg
-                .total_reserved_bonuses
-                .checked_sub(released_bonus)
-                .ok_or(VaultError::ArithmeticOverflow)?;
-            env.storage().instance().set(&DataKey::Config, &cfg);
-        }
+        cfg.total_reserved_bonuses = subtract_amount(cfg.total_reserved_bonuses, released_bonus)?;
+        env.storage().instance().set(&DataKey::Config, &cfg);
 
         env.storage().persistent().remove(&key);
 
@@ -205,7 +246,7 @@ impl KinVaultContract {
             }
         }
         env.storage().instance().set(&DataKey::MemberList, &updated);
-        extend_instance_ttl(&env);
+        refresh_vault_ttl(&env);
 
         MemberRemoved {
             member,
@@ -240,7 +281,7 @@ impl KinVaultContract {
         let cfg = load_config(&env)?;
         let client = token::Client::new(&env, &cfg.token);
         let bal = client.balance(&env.current_contract_address());
-        Ok(bal.saturating_sub(cfg.total_reserved_bonuses).max(0))
+        subtract_amount(bal, cfg.total_reserved_bonuses)
     }
 
     /// Freeze or unfreeze all member withdrawals in an emergency.
@@ -249,9 +290,13 @@ impl KinVaultContract {
         cfg.admin.require_auth();
         cfg.frozen = frozen;
         env.storage().instance().set(&DataKey::Config, &cfg);
-        extend_instance_ttl(&env);
+        refresh_vault_ttl(&env);
 
-        VaultFreezeChanged { frozen }.publish(&env);
+        VaultFreezeChanged {
+            admin: cfg.admin,
+            frozen,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -268,8 +313,8 @@ impl KinVaultContract {
             .ok_or(VaultError::MemberNotFound)?;
         allowance.paused = paused;
         env.storage().persistent().set(&key, &allowance);
-        extend_member_ttl(&env, &key);
-        extend_instance_ttl(&env);
+        extend_member_ttl(&env, &key, TTL_THRESHOLD);
+        refresh_vault_ttl(&env);
 
         MemberPauseChanged { member, paused }.publish(&env);
         Ok(())
@@ -292,28 +337,26 @@ impl KinVaultContract {
             .get(&key)
             .ok_or(VaultError::MemberNotFound)?;
 
-        let new_reserved = cfg
+        let client = token::Client::new(&env, &cfg.token);
+        let contract_bal = client.balance(&env.current_contract_address());
+        let available_for_new_bonus = subtract_amount(contract_bal, cfg.total_reserved_bonuses)?;
+        if bonus > available_for_new_bonus {
+            return Err(VaultError::InsufficientVaultBalance);
+        }
+
+        cfg.total_reserved_bonuses = cfg
             .total_reserved_bonuses
             .checked_add(bonus)
             .ok_or(VaultError::ArithmeticOverflow)?;
-        let new_member_bonus = allowance
+        allowance.bonus_balance = allowance
             .bonus_balance
             .checked_add(bonus)
             .ok_or(VaultError::ArithmeticOverflow)?;
 
-        let client = token::Client::new(&env, &cfg.token);
-        let contract_bal = client.balance(&env.current_contract_address());
-        if new_reserved > contract_bal {
-            return Err(VaultError::InsufficientVaultBalance);
-        }
-
-        allowance.bonus_balance = new_member_bonus;
-        cfg.total_reserved_bonuses = new_reserved;
-
         env.storage().persistent().set(&key, &allowance);
         env.storage().instance().set(&DataKey::Config, &cfg);
-        extend_member_ttl(&env, &key);
-        extend_instance_ttl(&env);
+        extend_member_ttl(&env, &key, TTL_THRESHOLD);
+        refresh_vault_ttl(&env);
 
         BonusReleased { member, bonus }.publish(&env);
         Ok(allowance.bonus_balance)
@@ -327,19 +370,19 @@ impl KinVaultContract {
             .get(&DataKey::Member(member))
             .ok_or(VaultError::MemberNotFound)?;
         let now = env.ledger().timestamp();
-        let used = if now >= allowance.period_start.saturating_add(allowance.period_seconds) {
+        let used = if period_elapsed(&allowance, now) {
             0
         } else {
             allowance.withdrawn_in_period
         };
-        let period_rem = compute_period_remaining(allowance.cap_per_period, used);
+        let period_rem = compute_period_remaining(allowance.cap_per_period, used)?;
         period_rem
             .checked_add(allowance.bonus_balance)
             .ok_or(VaultError::ArithmeticOverflow)
     }
 
     /// Withdraw up to the member's remaining rolling-period cap plus any approved bonus.
-    /// Rolling period allowance is consumed before bonus balance.
+    /// The period allowance draws from unreserved funds first, then the member's own bonus.
     pub fn withdraw(env: Env, member: Address, amount: i128) -> Result<i128, VaultError> {
         if amount <= 0 {
             return Err(VaultError::InvalidAmount);
@@ -362,17 +405,15 @@ impl KinVaultContract {
         }
 
         let now = env.ledger().timestamp();
-        if now >= allowance.period_start.saturating_add(allowance.period_seconds) {
+        if period_elapsed(&allowance, now) {
             allowance.period_start = now;
             allowance.withdrawn_in_period = 0;
         }
 
         let period_rem =
-            compute_period_remaining(allowance.cap_per_period, allowance.withdrawn_in_period);
-        let total_avail = period_rem
-            .checked_add(allowance.bonus_balance)
-            .ok_or(VaultError::ArithmeticOverflow)?;
-        if amount > total_avail {
+            compute_period_remaining(allowance.cap_per_period, allowance.withdrawn_in_period)?;
+        let minimum_bonus = subtract_amount(amount, amount.min(period_rem))?;
+        if minimum_bonus > allowance.bonus_balance {
             return Err(VaultError::AllowanceExceeded);
         }
 
@@ -382,52 +423,51 @@ impl KinVaultContract {
             return Err(VaultError::InsufficientVaultBalance);
         }
 
-        // Compute all state transitions with checked math before external token transfer.
-        let (new_withdrawn_in_period, new_bonus_balance, new_reserved_bonuses) =
-            if amount <= period_rem {
-                let next_used = allowance
-                    .withdrawn_in_period
-                    .checked_add(amount)
-                    .ok_or(VaultError::ArithmeticOverflow)?;
-                (next_used, allowance.bonus_balance, cfg.total_reserved_bonuses)
-            } else {
-                let from_bonus = amount
-                    .checked_sub(period_rem)
-                    .ok_or(VaultError::ArithmeticOverflow)?;
-                let next_used = allowance
-                    .withdrawn_in_period
-                    .checked_add(period_rem)
-                    .ok_or(VaultError::ArithmeticOverflow)?;
-                let next_bonus = allowance
-                    .bonus_balance
-                    .checked_sub(from_bonus)
-                    .ok_or(VaultError::ArithmeticOverflow)?;
-                let next_reserved = cfg
-                    .total_reserved_bonuses
-                    .checked_sub(from_bonus)
-                    .ok_or(VaultError::ArithmeticOverflow)?;
-                (next_used, next_bonus, next_reserved)
-            };
+        let unreserved = subtract_amount(contract_bal, cfg.total_reserved_bonuses)?;
+        let from_period = amount.min(period_rem).min(unreserved);
+        let from_bonus = subtract_amount(amount, from_period)?;
+        if from_bonus > allowance.bonus_balance {
+            return Err(VaultError::InsufficientUnreservedBalance);
+        }
 
-        let new_total_withdrawn = cfg
+        allowance.withdrawn_in_period = allowance
+            .withdrawn_in_period
+            .checked_add(from_period)
+            .ok_or(VaultError::ArithmeticOverflow)?;
+        allowance.bonus_balance = subtract_amount(allowance.bonus_balance, from_bonus)?;
+        cfg.total_reserved_bonuses = subtract_amount(cfg.total_reserved_bonuses, from_bonus)?;
+        cfg.total_bonus_withdrawn = cfg
+            .total_bonus_withdrawn
+            .checked_add(from_bonus)
+            .ok_or(VaultError::ArithmeticOverflow)?;
+        cfg.total_withdrawn = cfg
             .total_withdrawn
             .checked_add(amount)
             .ok_or(VaultError::ArithmeticOverflow)?;
+        let remaining = subtract_amount(period_rem, from_period)?
+            .checked_add(allowance.bonus_balance)
+            .ok_or(VaultError::ArithmeticOverflow)?;
 
-        client.transfer(&env.current_contract_address(), &member, &amount);
-
-        allowance.withdrawn_in_period = new_withdrawn_in_period;
-        allowance.bonus_balance = new_bonus_balance;
-        cfg.total_withdrawn = new_total_withdrawn;
-        cfg.total_reserved_bonuses = new_reserved_bonuses;
+        transfer_tokens(&client, &env.current_contract_address(), &member, amount)?;
 
         env.storage().instance().set(&DataKey::Config, &cfg);
         env.storage().persistent().set(&key, &allowance);
-        extend_member_ttl(&env, &key);
-        extend_instance_ttl(&env);
+        extend_member_ttl(&env, &key, TTL_THRESHOLD);
+        refresh_vault_ttl(&env);
 
-        AllowanceWithdrawn { member, amount }.publish(&env);
-        Ok(total_avail - amount)
+        AllowanceWithdrawn {
+            member: member.clone(),
+            amount,
+        }
+        .publish(&env);
+        if from_bonus > 0 {
+            BonusWithdrawn {
+                member,
+                amount: from_bonus,
+            }
+            .publish(&env);
+        }
+        Ok(remaining)
     }
 
     /// Return all currently active registered member addresses in this vault.
@@ -452,39 +492,42 @@ impl KinVaultContract {
             return Err(VaultError::InsufficientVaultBalance);
         }
 
-        let available_unreserved = bal.saturating_sub(cfg.total_reserved_bonuses).max(0);
+        let available_unreserved = subtract_amount(bal, cfg.total_reserved_bonuses)?;
         if amount > available_unreserved {
             return Err(VaultError::InsufficientUnreservedBalance);
         }
 
-        let new_total_admin_withdrawn = cfg
+        let remaining_balance = subtract_amount(bal, amount)?;
+        cfg.total_admin_withdrawn = cfg
             .total_admin_withdrawn
             .checked_add(amount)
             .ok_or(VaultError::ArithmeticOverflow)?;
 
-        client.transfer(&env.current_contract_address(), &cfg.admin, &amount);
+        transfer_tokens(&client, &env.current_contract_address(), &cfg.admin, amount)?;
 
-        cfg.total_admin_withdrawn = new_total_admin_withdrawn;
         env.storage().instance().set(&DataKey::Config, &cfg);
-        extend_instance_ttl(&env);
+        refresh_vault_ttl(&env);
 
         AdminWithdrawn {
             admin: cfg.admin,
             amount,
         }
         .publish(&env);
-        Ok(bal - amount)
+        Ok(remaining_balance)
     }
 
     /// Transfer vault administration to a new household manager address.
     pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), VaultError> {
         let mut cfg = load_config(&env)?;
         cfg.admin.require_auth();
+        if new_admin == env.current_contract_address() {
+            return Err(VaultError::InvalidAddress);
+        }
 
         let old_admin = cfg.admin.clone();
         cfg.admin = new_admin.clone();
         env.storage().instance().set(&DataKey::Config, &cfg);
-        extend_instance_ttl(&env);
+        refresh_vault_ttl(&env);
 
         AdminTransferred {
             old_admin,
@@ -500,9 +543,8 @@ impl KinVaultContract {
         let cfg = load_config(&env)?;
         let client = token::Client::new(&env, &cfg.token);
         let current_balance = client.balance(&env.current_contract_address());
-        let available_for_admin_withdraw = current_balance
-            .saturating_sub(cfg.total_reserved_bonuses)
-            .max(0);
+        let available_for_admin_withdraw =
+            subtract_amount(current_balance, cfg.total_reserved_bonuses)?;
         let list = load_member_list(&env);
         Ok(VaultSummary {
             admin: cfg.admin,
@@ -511,6 +553,7 @@ impl KinVaultContract {
             current_balance,
             total_deposited: cfg.total_deposited,
             total_withdrawn: cfg.total_withdrawn,
+            total_bonus_withdrawn: cfg.total_bonus_withdrawn,
             total_admin_withdrawn: cfg.total_admin_withdrawn,
             total_reserved_bonuses: cfg.total_reserved_bonuses,
             available_for_admin_withdraw,
@@ -534,8 +577,8 @@ impl KinVaultContract {
             .ok_or(VaultError::MemberNotFound)?;
         allowance.cap_per_period = new_cap;
         env.storage().persistent().set(&key, &allowance);
-        extend_member_ttl(&env, &key);
-        extend_instance_ttl(&env);
+        extend_member_ttl(&env, &key, TTL_THRESHOLD);
+        refresh_vault_ttl(&env);
 
         CapUpdated { member, new_cap }.publish(&env);
         Ok(())
@@ -548,7 +591,10 @@ impl KinVaultContract {
             .persistent()
             .get(&DataKey::Member(member))
             .ok_or(VaultError::MemberNotFound)?;
-        Ok(allowance.period_start.saturating_add(allowance.period_seconds))
+        allowance
+            .period_start
+            .checked_add(allowance.period_seconds)
+            .ok_or(VaultError::ArithmeticOverflow)
     }
 
     /// Update a member's display label (e.g. "Tuition", "Groceries") without altering allowance state.
@@ -566,12 +612,16 @@ impl KinVaultContract {
             .persistent()
             .get(&key)
             .ok_or(VaultError::MemberNotFound)?;
-        allowance.label = new_label.clone();
+        allowance.label = new_label;
         env.storage().persistent().set(&key, &allowance);
-        extend_member_ttl(&env, &key);
-        extend_instance_ttl(&env);
+        extend_member_ttl(&env, &key, TTL_THRESHOLD);
+        refresh_vault_ttl(&env);
 
-        MemberLabelUpdated { member, new_label }.publish(&env);
+        MemberLabelUpdated {
+            member,
+            admin: cfg.admin,
+        }
+        .publish(&env);
         Ok(())
     }
 

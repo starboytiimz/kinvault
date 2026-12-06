@@ -16,4 +16,6 @@ pub enum VaultError {
     ArithmeticOverflow = 10,
     InsufficientUnreservedBalance = 11,
     InvalidAddress = 12,
+    ArithmeticUnderflow = 13,
+    TokenTransferFailed = 14,
 }

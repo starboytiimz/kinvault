@@ -15,7 +15,7 @@ KinVault is currently a **Testnet-stage reference implementation** and is **not 
 - **Bonus release on member removal:** Removing a member releases their unspent `bonus_balance` back to unreserved funds. KinVault is not designed to protect members against an adversarial admin.
 
 ## 3. Accounting & Solvency Caveats
-- **Shared-pool over-allocation (Option A):** Rolling period caps are withdrawal permissions on a shared pool, not locked per-member escrow. If multiple members' caps exceed `vault_balance`, withdrawals are first-come-first-served until the vault is refilled, and insufficient liquidity returns `VaultError::InsufficientVaultBalance`.
+- **Shared-pool over-allocation (Option A):** Rolling period caps are withdrawal permissions on a shared pool, not locked per-member escrow. Regular withdrawals share unreserved liquidity. A member can also withdraw their own backed bonus. A payout can fail due to insufficient live balance or insufficient unreserved funds.
 - **Direct out-of-band transfers:** Tokens sent directly to the contract address via `token.transfer` (bypassing `fund()`) increase `vault_balance` and `available_for_admin_withdraw` without incrementing `total_deposited`.
 
 ## 4. Token Compatibility Limitations
@@ -23,7 +23,7 @@ KinVault is currently a **Testnet-stage reference implementation** and is **not 
 - **Not tested or supported:** Fee-on-transfer tokens, rebasing tokens, or custom tokens with non-standard `transfer`/`balance` semantics.
 
 ## 5. Storage & Scaling Limitations
-- **Soroban TTL expiration:** Active mutations extend instance and member persistent TTLs (`TTL_THRESHOLD = 50_000`, `TTL_EXTEND_TO = 200_000` ledgers). Vaults or member entries left completely idle longer than 200,000 ledgers (~11.5 days) can be archived by the network and require state restoration.
+- **Soroban TTL expiration:** Successful mutations maintain vault and member TTLs, including a periodic refresh of every active member. If the vault is idle until its TTL runs out, the network can archive its state and require restoration.
 - **Member list size:** `DataKey::MemberList` is stored as a `Vec<Address>` in instance storage. This is well-suited for household sizes (2–20 members) but is not designed for thousands of recipients.
 
 ## 6. Testnet Proof Token Note

@@ -6,6 +6,7 @@ pub enum DataKey {
     Config,
     Member(Address),
     MemberList,
+    LastMemberTtlRefresh,
 }
 
 #[contracttype]
@@ -16,6 +17,7 @@ pub struct VaultConfig {
     pub frozen: bool,
     pub total_deposited: i128,
     pub total_withdrawn: i128,
+    pub total_bonus_withdrawn: i128,
     pub total_admin_withdrawn: i128,
     pub total_reserved_bonuses: i128,
 }
@@ -42,6 +44,7 @@ pub struct VaultSummary {
     pub current_balance: i128,
     pub total_deposited: i128,
     pub total_withdrawn: i128,
+    pub total_bonus_withdrawn: i128,
     pub total_admin_withdrawn: i128,
     pub total_reserved_bonuses: i128,
     pub available_for_admin_withdraw: i128,

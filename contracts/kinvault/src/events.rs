@@ -1,4 +1,4 @@
-use soroban_sdk::{contractevent, Address, String};
+use soroban_sdk::{contractevent, Address};
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,6 +22,7 @@ pub struct MemberConfigured {
     #[topic]
     pub member: Address,
     pub cap_per_period: i128,
+    pub period_seconds: u64,
 }
 
 #[contractevent]
@@ -35,6 +36,8 @@ pub struct MemberRemoved {
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VaultFreezeChanged {
+    #[topic]
+    pub admin: Address,
     pub frozen: bool,
 }
 
@@ -57,6 +60,14 @@ pub struct BonusReleased {
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AllowanceWithdrawn {
+    #[topic]
+    pub member: Address,
+    pub amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BonusWithdrawn {
     #[topic]
     pub member: Address,
     pub amount: i128,
@@ -91,5 +102,5 @@ pub struct CapUpdated {
 pub struct MemberLabelUpdated {
     #[topic]
     pub member: Address,
-    pub new_label: String,
+    pub admin: Address,
 }
