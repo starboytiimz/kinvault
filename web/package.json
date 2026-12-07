@@ -2,6 +2,7 @@
   "name": "kinvault-web",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -15,6 +16,14 @@
     "next": "^15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "8.5.23"
+    },
+    "@stellar/stellar-sdk": {
+      "toml": "5.0.1"
+    }
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

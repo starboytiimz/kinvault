@@ -1,8 +1,23 @@
 # KinVault — Reviewer Verification & Evidence Guide
 
-Run `./scripts/verify-all.sh` from the repository root to verify the current code. The verifier builds the optimized contract, runs 39 contract tests and 12 web tests, and checks formatting, Clippy, TypeScript and the production web build.
+## Local reviewer flagship
 
-The latest local contract build was 21,103 bytes with SHA-256 `7823868091edd22a45e0370dd7d04ebfc7d0310bd532be8cb972a32ef1a665ae`. The web dependency audit reported four findings, three high and one moderate. npm proposed major upgrades to Next.js and the Stellar SDK. [PostCSS advisory](https://github.com/advisories/GHSA-qx2v-qp2m-jg93) · [TOML advisory](https://github.com/advisories/GHSA-82x6-q7mm-w9cf)
+```bash
+./scripts/build-wasm.sh
+KINVAULT_RELEASE_WASM="$PWD/target/wasm32v1-none/release/kinvault.wasm" \
+  cargo test --locked -p kinvault --test stage2 \
+  release_wasm_flagship_reconciles_two_members_and_bonus_payout -- --ignored --exact --nocapture
+```
+
+The test runs optimized bytes in an isolated Soroban host against a Stellar Asset Contract. It creates two members with caps of 110 and 10 against a 100-token pool. They draw 60 and 10. Separate over-limit and liquidity rejections leave both member records, the summary and all token balances unchanged. The admin reserves 25 for the second member. A recovery of 6 fails and a recovery of 5 succeeds while the vault is frozen. After unfreezing, a payout with scoped test-host authorization pays exactly 25, reducing the reserve to zero. A duplicate attempt fails without changing state. The final token balance is `100 − 95 − 5 = 0`. The 95 in member payouts includes 25 in bonus payouts. [Test source](../contracts/kinvault/tests/stage2.rs)
+
+A fresh read of Testnet ledger 6121770 matched the rebuilt and installed WASM hash below. An independent token balance read and contract accounting both showed 25 XLM reserved for Member 2. Thirteen historical receipts reconcile to 2.9679101 Testnet XLM in fees. The fresh payout simulation remained unsigned and the Testnet reservation remained outstanding. The completed local payout used the test host, with no signed or submitted ledger transaction. [Existing creation receipt](https://stellar.expert/explorer/testnet/tx/669a1495f25ea5b7c485ec9d662e98c36356d70d8793efe553dd69d37a1fcbed)
+
+## Prior verification records
+
+Run `./scripts/verify-all.sh` from the repository root. The runtime-assurance working tree passed 35 native contract tests, four optimized release-WASM scenarios and 13 web tests, as well as Rust formatting, Clippy, TypeScript and the production web build.
+
+The latest local contract build was 21,103 bytes with SHA-256 `7823868091edd22a45e0370dd7d04ebfc7d0310bd532be8cb972a32ef1a665ae`. The production and full npm audits reported zero findings after the scoped parser updates.
 
 The hosted CI and live Testnet records below apply to the revision and artifact identified in each section.
 
@@ -10,8 +25,7 @@ The hosted CI and live Testnet records below apply to the revision and artifact 
 
 ## 1. Environment & Toolchain Verified
 
-- **Verified Green CI Commit SHA:** `3ac77c43caa7b1643f41520ce719fe2bdd0f1c05` (`main`)
-- **Hosted GitHub Actions CI Run (PASS):** https://github.com/starboytiimz/kinvault/actions/runs/46705842854 (`soroban-contract` passed in 2m2s; `web` passed in 30s)
+- Hosted CI passed on `main` at `58a0eef600cea3f5d2c6280fff9ee263f224d830`. The run covered 39 contract tests, including release-WASM scenarios, and 12 web tests, plus the build and static checks. The runtime-assurance web and dependency changes were verified locally. [GitHub Actions run 47679021187](https://github.com/starboytiimz/kinvault/actions/runs/47679021187)
 - `rustc 1.95.0 (59807616e 2026-04-14)`
 - `cargo 1.95.0 (f2d3ce0bd 2026-03-21)`
 - Rust targets: `wasm32v1-none`, `wasm32-unknown-unknown`, `x86_64-unknown-linux-gnu`
@@ -45,7 +59,7 @@ Run the current verification entrypoint from the repository root. It installs we
 
 ---
 
-## 4. Live Stellar Testnet Flagship Proof (Independently Inspectable)
+## 4. Historical Stellar Testnet proof
 
 Executed via `./scripts/demo-testnet.sh` on Stellar Testnet (`Test SDF Network ; September 2015`):
 
@@ -68,9 +82,9 @@ Executed via `./scripts/demo-testnet.sh` on Stellar Testnet (`Test SDF Network ;
 | 5 | `set_member` (Member 1: 60 / 3600s) | Confirmed (`MemberConfigured`) | [`1af2ff19...7d6200`](https://stellar.expert/explorer/testnet/tx/1af2ff19599151bceeffbe48585d4f050877b265d93a28bbe0568c637c7d6200) |
 | 6 | `set_member` (Member 2: 100 / 3600s) | Confirmed (`MemberConfigured`) | [`1d58cc61...0041af`](https://stellar.expert/explorer/testnet/tx/1d58cc61a9e498079ffd7b3555198d546ac47e687ca67418e1846eefe70041af) |
 | 7 | Member 1 `withdraw(40.0000000)` | Confirmed (`AllowanceWithdrawn`, rem `200000000`) | [`6394fd23...7ea9b7`](https://stellar.expert/explorer/testnet/tx/6394fd23d6ae6c3a4aae98b9d544fb49058ca1c556de05a79f07464f1c7ea9b7) |
-| 8 | Member 1 `withdraw(30.0000000)` | **Rejected on-chain** (`HostError: Error(Contract, #8)` — `AllowanceExceeded`) | Simulation rejected (no state change) |
+| 8 | Member 1 `withdraw(30.0000000)` | Simulation rejected with `Error(Contract, #8)` (`AllowanceExceeded`) | No transaction submitted |
 | 9 | Admin `set_member_paused(member1, true)` | Confirmed (`MemberPauseChanged`) | [`731ed8a3...b7b4d4`](https://stellar.expert/explorer/testnet/tx/731ed8a30ec764a5253c754b7d4066137256b3394e6ccb05781473be15b7b4d4) |
-| 10 | Paused Member 1 `withdraw(5.0000000)` | **Rejected on-chain** (`HostError: Error(Contract, #7)` — `MemberPaused`) | Simulation rejected (no state change) |
+| 10 | Paused Member 1 `withdraw(5.0000000)` | Simulation rejected with `Error(Contract, #7)` (`MemberPaused`) | No transaction submitted |
 | 11 | Admin `set_member_paused(member1, false)` | Confirmed (`MemberPauseChanged`) | [`e8d844c3...b53000`](https://stellar.expert/explorer/testnet/tx/e8d844c35e97e7a5109bf72bc8539896c6ccfcf3e940acab27a02c17dbb53000) |
 | 12 | Member 1 `withdraw(20.0000000)` | Confirmed (`AllowanceWithdrawn`, rem `0`) | [`5ba2b6b8...b31f90`](https://stellar.expert/explorer/testnet/tx/5ba2b6b85e19f9a6eee62c27c8598ed01eb0742ed14f2f965ebb476149b31f90) |
 
@@ -79,9 +93,11 @@ Executed via `./scripts/demo-testnet.sh` on Stellar Testnet (`Test SDF Network ;
 Any reviewer with `stellar` CLI can query the live Testnet contract directly:
 
 ```bash
-stellar contract invoke --id CAN2FSI5OXGDQQ3HZUW2FBQKQR5QX5UAFQLL5WCG5X5KCHRFPRJF6WHY --source <ANY_TESTNET_KEY> --network testnet -- get_summary
-stellar contract invoke --id CAN2FSI5OXGDQQ3HZUW2FBQKQR5QX5UAFQLL5WCG5X5KCHRFPRJF6WHY --source <ANY_TESTNET_KEY> --network testnet -- list_members
-stellar contract invoke --id CAN2FSI5OXGDQQ3HZUW2FBQKQR5QX5UAFQLL5WCG5X5KCHRFPRJF6WHY --source <ANY_TESTNET_KEY> --network testnet -- get_member --member GDFA4CJM6MZ4AO6XTDLBIJSZFMTJDK7XANY3MCGP6KODXUDUN3KBHPSU
+VAULT=CAN2FSI5OXGDQQ3HZUW2FBQKQR5QX5UAFQLL5WCG5X5KCHRFPRJF6WHY
+SOURCE=GBKF7JER7NYQRNR67XPM262BIGS2TGE7N6LQ4SJCML3V6FPYQ7CWHLYW
+stellar contract invoke --id "$VAULT" --source "$SOURCE" --network testnet --send=no -- get_summary
+stellar contract invoke --id "$VAULT" --source "$SOURCE" --network testnet --send=no -- list_members
+stellar contract invoke --id "$VAULT" --source "$SOURCE" --network testnet --send=no -- get_member --member GDFA4CJM6MZ4AO6XTDLBIJSZFMTJDK7XANY3MCGP6KODXUDUN3KBHPSU
 ```
 
 Observed `get_summary()` result after Step 12:
@@ -99,3 +115,81 @@ Observed `get_summary()` result after Step 12:
   "total_withdrawn": "600000000"
 }
 ```
+
+A read-only check on 2026-12-06 confirmed the historical instance still reports the hash above. At ledger 6110978, the independent XLM token balance matched the summary's 140 XLM and the member list contained two active members. Historical receipts and state belong to that Wasm.
+
+## 5. Browser and wallet evidence
+
+The production bundle ran in Chromium against the historical Testnet vault through read-only RPC. A public-address extension-message fixture let the app load the real summary, token metadata and member list. The older-contract warning appeared and write controls were disabled. Real Freighter confirmation, signing and live submission remain unverified. The Node tests separately cover transaction construction, simulation and preparation, cancellation, submission outcomes, expiry and pruned RPC history.
+
+## 6. Current-artifact Testnet preparation
+
+The fresh-deployment runbook pins the 21,103-byte WASM and defines the XLM scenario, transaction receipts, and read-only state checks.
+
+### Authorized fresh deployment stopped at preflight
+
+The locked build at `58a0eef600cea3f5d2c6280fff9ee263f224d830` reproduced SHA-256 `7823868091edd22a45e0370dd7d04ebfc7d0310bd532be8cb972a32ef1a665ae`. Stellar RPC and Horizon both confirmed `Test SDF Network ; September 2015`. The three funded public addresses listed in the historical record matched the designated admin, Member 1, and Member 2 aliases. The planned asset was native Testnet XLM through `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`.
+
+The unsigned upload simulation at ledger `6111176` quoted `33,270,312` resource stroops. With a `100`-stroop inclusion bid, the quote reached the entire `3.3270412 XLM` cap before contract creation. The unsigned creation simulation returned `Error(Storage, MissingValue)`. An independent code lookup at ledger `6111179` returned zero live entries for the approved hash.
+
+The run stopped before signing. Actual deposit and fees were both `0 XLM`. No fresh contract ID, transaction hashes, inclusion ledgers, events, or before/after vault balances exist for this run. Shared-pool withdrawals, bonus reservations, admin withdrawal protection, pause and freeze, and authorization were untested on the fresh artifact. The Member 2 bonus payout and Freighter consent flow were unexecuted.
+
+## 7. Current-artifact Stellar Testnet flagship proof
+
+**Confirmed deployment with a partial flagship proof.** Source commit `58a0eef600cea3f5d2c6280fff9ee263f224d830`. Optimized WASM SHA-256 `7823868091edd22a45e0370dd7d04ebfc7d0310bd532be8cb972a32ef1a665ae`. Fresh vault `CBOZGUZNQNLYIVS5CFFDOBBTIZWSXJGSKUJJYRI3QQHK2MZBA23LNVKP`. Contract creation settled in ledger `6111429` at 2026-12-06 18:13:13 UTC. Independent Stellar RPC reads verified the instance and retrieved code bytes against the authorized hash at ledger `6111429` and again at `6111467`.
+
+The network passphrase was `Test SDF Network ; September 2015`. The asset was native Testnet XLM through `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`. The designated public accounts were admin `GBKF7JER7NYQRNR67XPM262BIGS2TGE7N6LQ4SJCML3V6FPYQ7CWHLYW`, Member 1 `GDFA4CJM6MZ4AO6XTDLBIJSZFMTJDK7XANY3MCGP6KODXUDUN3KBHPSU`, and Member 2 `GAK3MK3KF6GDKF5HA5JX5RFTBQVKJBXN6ZYGGIO7AZUPSAHM5ZP54UW6`.
+
+| Operation | Inclusion ledger | Transaction hash | Relevant event topics | Actual fee (XLM) |
+| --- | ---: | --- | --- | ---: |
+| Upload exact WASM | 6111419 | [`9704a74bee52ba0e6660724331d7a978537c0986586b543afb0d71ec7732ecba`](https://stellar.expert/explorer/testnet/tx/9704a74bee52ba0e6660724331d7a978537c0986586b543afb0d71ec7732ecba) | None | 2.8931437 |
+| Create vault | 6111429 | [`669a1495f25ea5b7c485ec9d662e98c36356d70d8793efe553dd69d37a1fcbed`](https://stellar.expert/explorer/testnet/tx/669a1495f25ea5b7c485ec9d662e98c36356d70d8793efe553dd69d37a1fcbed) | None | 0.0026711 |
+| Initialize vault | 6111432 | [`a736fd0458008ed2d611729567ce186a3a1b226deaf89f7d892f3e5fdadafcfe`](https://stellar.expert/explorer/testnet/tx/a736fd0458008ed2d611729567ce186a3a1b226deaf89f7d892f3e5fdadafcfe) | `vault_initialized` | 0.0113494 |
+| Deposit 100 XLM | 6111434 | [`02596ca92c1a2b0de802dcd0223da44f7327dafd381a77abd2b7c58d5af44a89`](https://stellar.expert/explorer/testnet/tx/02596ca92c1a2b0de802dcd0223da44f7327dafd381a77abd2b7c58d5af44a89) | `transfer`, `vault_funded` | 0.0211982 |
+| Configure Member 1 | 6111436 | [`bbc1fdddc8a70701e702fd863c6f99224b72f653c02c4e6b1c8e5f2edfc6575a`](https://stellar.expert/explorer/testnet/tx/bbc1fdddc8a70701e702fd863c6f99224b72f653c02c4e6b1c8e5f2edfc6575a) | `member_configured` | 0.0176508 |
+| Configure Member 2 | 6111438 | [`508e8d848802b45b65965e181955ac95c6525c03253b54f7c6daca2d2e34614a`](https://stellar.expert/explorer/testnet/tx/508e8d848802b45b65965e181955ac95c6525c03253b54f7c6daca2d2e34614a) | `member_configured` | 0.0177937 |
+| Member 1 withdraws 70 XLM | 6111440 | [`bdf6f7f270effe30ef7b23cca86b9545f10f5ba7f64c4ea71d356b53e7eafc2e`](https://stellar.expert/explorer/testnet/tx/bdf6f7f270effe30ef7b23cca86b9545f10f5ba7f64c4ea71d356b53e7eafc2e) | `transfer`, `allowance_withdrawn` | 0.0010297 |
+| Reserve 25 XLM for Member 2 | 6111443 | [`2d11cf44036d10ea650a178a450eb2d2794bebb742e91f6f3a54976c7a7f0d88`](https://stellar.expert/explorer/testnet/tx/2d11cf44036d10ea650a178a450eb2d2794bebb742e91f6f3a54976c7a7f0d88) | `bonus_released` | 0.0006270 |
+| Pause Member 2 | 6111450 | [`110d4157c70ba703beb18d98b35f1c7f89af83a0369095c42d7c5d672425fde8`](https://stellar.expert/explorer/testnet/tx/110d4157c70ba703beb18d98b35f1c7f89af83a0369095c42d7c5d672425fde8) | `member_pause_changed` | 0.0004220 |
+| Unpause Member 2 | 6111454 | [`9d133c1145503b34d8b30cb4889bb96616dba71bb60b66f31d41a3629ec466e9`](https://stellar.expert/explorer/testnet/tx/9d133c1145503b34d8b30cb4889bb96616dba71bb60b66f31d41a3629ec466e9) | `member_pause_changed` | 0.0004220 |
+| Freeze vault | 6111457 | [`b14ff62321f79d81ed12ee785a9f3a2cfa540c7f7bcfb77fad42a7a2f37f2bb5`](https://stellar.expert/explorer/testnet/tx/b14ff62321f79d81ed12ee785a9f3a2cfa540c7f7bcfb77fad42a7a2f37f2bb5) | `vault_freeze_changed` | 0.0003820 |
+| Recover 5 XLM while frozen | 6111461 | [`9ca5506e290c705a6986a21ab79d1cf0f69729cc04cb23f32f0a04ad9a083fb7`](https://stellar.expert/explorer/testnet/tx/9ca5506e290c705a6986a21ab79d1cf0f69729cc04cb23f32f0a04ad9a083fb7) | `transfer`, `admin_withdrawn` | 0.0008385 |
+| Unfreeze vault | 6111464 | [`35c1be4c8a530a271e23c864185990a02e47d46554859c006468fec0907db71a`](https://stellar.expert/explorer/testnet/tx/35c1be4c8a530a271e23c864185990a02e47d46554859c006468fec0907db71a) | `vault_freeze_changed` | 0.0003820 |
+
+| Invariant | Result on the deployed artifact |
+| --- | --- |
+| Shared pool | Deposited 100 XLM. Both member caps were 80 XLM, for 160 XLM against 100 XLM of liquidity. Member 1’s 70 XLM withdrawal settled and left 30 XLM. |
+| Insufficient liquidity | A 35 XLM attempt against 30 XLM returned Contract #9 in simulation. Before and after state matched. |
+| Backed bonus | A 25 XLM release settled against 30 XLM of liquid tokens. Reservations increased from zero to 25 XLM and unreserved liquidity fell to 5 XLM. Another 6 XLM reservation returned Contract #9 in simulation. |
+| Protect reserved funds | A 6 XLM admin withdrawal returned Contract #11 in simulation. The 5 XLM unreserved recovery later settled while frozen. The vault retained all 25 XLM reserved for Member 2. |
+| Pause and freeze | Pause, unpause, freeze and unfreeze settled. Unsigned member withdrawals returned Contract #7 while paused and Contract #6 while frozen. |
+| Admin and member authorization | Correct-source unsigned controls succeeded. Enforcing the same entries with Member 1 as the wrong source returned Auth InvalidAction for both calls. |
+| Bonus payout and reservation decrease | **Unverified on-chain.** The unsigned 25 XLM payout simulated successfully at ledger 6111465. Member 2’s consent and signature were unavailable. The reservation remains 25 XLM. |
+
+| Unsigned attempt | Simulation ledger | Result | Snapshot ledgers before → after |
+| --- | --- | --- | --- |
+| Withdraw 35 with 30 available | 6111441 | `Contract #9` | 6111441 → 6111441 |
+| Reserve an extra 6 with only 5 unreserved | 6111444 | `Contract #9` | 6111444 → 6111445 |
+| Admin tries to withdraw 6 with only 5 unreserved | 6111445 | `Contract #11` | 6111445 → 6111446 |
+| Member 1 attempts the admin withdrawal | 6111446 control, 6111447 rejection | `Auth InvalidAction` | 6111446 → 6111447 |
+| Member 1 attempts Member 2’s withdrawal | 6111448 control, 6111448 rejection | `Auth InvalidAction` | 6111448 → 6111448 |
+| Paused Member 2 tries to withdraw | 6111451 | `Contract #7` | 6111451 → 6111452 |
+| Member 2 tries to withdraw from a frozen vault | 6111458 | `Contract #6` | 6111458 → 6111459 |
+
+All seven rejections were unsigned simulations. Accounting and wallet balances matched before and after each attempt. At ledger `6111467`, the separate native token balance and the contract balance both showed **25 XLM** after a 100 XLM deposit, a 70 XLM member withdrawal and a 5 XLM admin recovery. The reservation rose from 0 to 25 XLM and stayed at 25 XLM after recovery. The vault still reserves the full bonus for Member 2. Freighter consent was unavailable. The unsigned payout was simulated, and no signature or submission occurred.
+
+Cumulative actual fees were **2.9679101 XLM**, leaving **106.0322299 XLM** from the **109.0001400 XLM** cap. The actual deposit was **100 XLM**. The combined outlay was **102.9679101 XLM**. The full local verification suite passed after this proof.
+
+### Member 2 payout follow-up
+
+The existing Testnet vault and installed WASM hash were rechecked at ledger `6111539`. The designated recipient remains `GAK3MK3KF6GDKF5HA5JX5RFTBQVKJBXN6ZYGGIO7AZUPSAHM5ZP54UW6`. An unsigned withdrawal of 25 XLM for that recipient simulated successfully at ledger `6111539`, with a maximum quoted fee of **0.0015719 XLM**.
+
+The simulation projected a 25 XLM credit to Member 2 before network fees, a 25 XLM decrease in reserves, and a 25 XLM increase in cumulative bonus withdrawals. Independent snapshots at ledgers `6111523` and `6111546` showed the actual balance and reservation still at 25 XLM. Member 2’s payout awaits real Freighter approval. It was unsigned and unsubmitted, with no payout receipt or post-payout state.
+
+Horizon reconfirmed the 13 earlier fees. Actual cumulative fees remain **2.9679101 XLM**, with **106.0322299 XLM** remaining. This review added no fees or deposit. The full local verifier passed and reproduced the pinned hash.
+
+### 2026-12-07 ledger and wallet status
+
+At ledger `6116343`, the independent XLM balance and vault accounting still showed **25 XLM**, fully reserved for Member 2. The vault reconciled as `100 − 70 − 5 = 25 XLM`. The installed WASM and retrieved code bytes matched the pinned hash at ledger `6116351`.
+
+The prior unsigned payout expired. Member 2 did not approve a payout in Freighter. The reservation remains outstanding, and no new payout was signed, submitted or included. Horizon reconfirmed the earlier fees of **2.9679101 XLM**, leaving **106.0322299 XLM** under that historical cap. This historical balance does not authorize another transaction. The complete local verifier reproduced the deployed hash.

@@ -55,6 +55,7 @@ export interface SubmitResult {
   ledger?: number;
   error?: string;
   expiresAt?: number;
+  preparedAtLedger?: number;
 }
 
 export type VaultStateSyncResult =
@@ -284,6 +285,10 @@ async function lookupReceipt(
       };
     }
     if (pending.expiresAt && Number(response.latestLedgerCloseTime) > pending.expiresAt) {
+      if (pending.preparedAtLedger === undefined || !Number.isInteger(response.oldestLedger) ||
+          response.oldestLedger > pending.preparedAtLedger + 1) {
+        return { ...pending, error: "RPC history no longer covers this transaction. Check an archive or explorer before retrying." };
+      }
       return { ...pending, status: "FAILED", error: "Transaction expired without on-chain confirmation." };
     }
   } catch {
@@ -334,7 +339,9 @@ export async function submitContractCall(
     const unsigned = new sdk.TransactionBuilder(account, {
       fee: sdk.BASE_FEE, networkPassphrase: config.networkPassphrase,
     }).addOperation(contract.call(spec.method, ...args)).setTimeout(90).build();
-    const prepared = await server.prepareTransaction(unsigned);
+    const simulation = await server.simulateTransaction(unsigned);
+    if (sdk.rpc.Api.isSimulationError(simulation)) throw new Error(simulation.error);
+    const prepared = sdk.rpc.assembleTransaction(unsigned, simulation).build();
     const signedXdr = await signXdr(prepared.toXDR(), config.networkPassphrase, spec.sourceAccount);
     const signed = sdk.TransactionBuilder.fromXDR(signedXdr, config.networkPassphrase);
     const hash = prepared.hash().toString("hex");
@@ -345,6 +352,7 @@ export async function submitContractCall(
     pending = {
       status: "PENDING", txHash: hash, explorerUrl: explorerUrl(config.networkPassphrase, hash),
       expiresAt: Number(prepared.timeBounds?.maxTime),
+      preparedAtLedger: simulation.latestLedger,
       error: "Awaiting on-chain confirmation. Check the receipt before retrying.",
     };
     const sent = await server.sendTransaction(signed);

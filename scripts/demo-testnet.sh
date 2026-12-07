@@ -9,6 +9,10 @@ cd "$ROOT_DIR"
 # See .env.example for required environment variables.
 
 NETWORK="${STELLAR_NETWORK:-testnet}"
+if [[ "$NETWORK" != testnet ]]; then
+  echo "This demonstration only supports Stellar Testnet." >&2
+  exit 2
+fi
 ADMIN_SOURCE="${STELLAR_ADMIN_SOURCE:?Set STELLAR_ADMIN_SOURCE to a funded Stellar CLI identity}"
 MEMBER1_SOURCE="${STELLAR_MEMBER1_SOURCE:?Set STELLAR_MEMBER1_SOURCE to a funded Stellar CLI identity}"
 MEMBER2_SOURCE="${STELLAR_MEMBER2_SOURCE:?Set STELLAR_MEMBER2_SOURCE to a funded Stellar CLI identity}"
@@ -17,6 +21,21 @@ TOKEN_ID="${STELLAR_TOKEN_ID:?Set STELLAR_TOKEN_ID to a Testnet SEP-41 token con
 ADMIN_ADDR="$(stellar keys address "$ADMIN_SOURCE")"
 MEMBER1_ADDR="$(stellar keys address "$MEMBER1_SOURCE")"
 MEMBER2_ADDR="$(stellar keys address "$MEMBER2_SOURCE")"
+
+expect_withdrawal_rejection() {
+  local code="$1" amount="$2" output
+  if output="$(stellar contract invoke --id "$CONTRACT_ID" --source "$MEMBER1_ADDR" \
+    --network "$NETWORK" --send=no -- \
+    withdraw --member "$MEMBER1_ADDR" --amount "$amount" 2>&1)"; then
+    echo "Expected withdrawal simulation to reject with contract error #$code." >&2
+    return 1
+  fi
+  if ! grep -Fq "Error(Contract, #$code)" <<< "$output"; then
+    printf 'Withdrawal simulation failed for an unexpected reason:\n%s\n' "$output" >&2
+    return 1
+  fi
+  printf 'Unsigned simulation rejected with contract error #%s. No transaction submitted.\n' "$code"
+}
 
 echo "=== 1. Build Optimized WASM ==="
 ./scripts/build-wasm.sh
@@ -51,26 +70,14 @@ stellar contract invoke --id "$CONTRACT_ID" --source "$MEMBER1_SOURCE" --network
   withdraw --member "$MEMBER1_ADDR" --amount 400000000
 
 echo "=== 7. Member 1 Attempts Over-Limit Withdrawal of 30.0000000 (MUST FAIL with #8 AllowanceExceeded) ==="
-if stellar contract invoke --id "$CONTRACT_ID" --source "$MEMBER1_SOURCE" --network "$NETWORK" -- \
-  withdraw --member "$MEMBER1_ADDR" --amount 300000000; then
-  echo "ERROR: Over-limit withdrawal unexpectedly succeeded!" >&2
-  exit 1
-else
-  echo "Confirmed: Over-limit withdrawal rejected on-chain."
-fi
+expect_withdrawal_rejection 8 300000000
 
 echo "=== 8. Admin Pauses Member 1 ==="
 stellar contract invoke --id "$CONTRACT_ID" --source "$ADMIN_SOURCE" --network "$NETWORK" -- \
   set_member_paused --member "$MEMBER1_ADDR" --paused true
 
 echo "=== 9. Paused Member 1 Attempts Withdrawal of 5.0000000 (MUST FAIL with #7 MemberPaused) ==="
-if stellar contract invoke --id "$CONTRACT_ID" --source "$MEMBER1_SOURCE" --network "$NETWORK" -- \
-  withdraw --member "$MEMBER1_ADDR" --amount 50000000; then
-  echo "ERROR: Paused member withdrawal unexpectedly succeeded!" >&2
-  exit 1
-else
-  echo "Confirmed: Paused member withdrawal rejected on-chain."
-fi
+expect_withdrawal_rejection 7 50000000
 
 echo "=== 10. Admin Unpauses Member 1 ==="
 stellar contract invoke --id "$CONTRACT_ID" --source "$ADMIN_SOURCE" --network "$NETWORK" -- \
@@ -89,4 +96,4 @@ echo "Member 1 Record:"
 stellar contract invoke --id "$CONTRACT_ID" --source "$ADMIN_SOURCE" --network "$NETWORK" -- get_member --member "$MEMBER1_ADDR"
 echo "Member 1 Remaining Allowance:"
 stellar contract invoke --id "$CONTRACT_ID" --source "$ADMIN_SOURCE" --network "$NETWORK" -- remaining_allowance --member "$MEMBER1_ADDR"
-echo "Flagship Testnet proof completed for Contract ID: $CONTRACT_ID"
+echo "Historical allowance demonstration completed for Contract ID: $CONTRACT_ID. It does not cover bonus payout."

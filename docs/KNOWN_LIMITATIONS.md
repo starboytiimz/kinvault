@@ -27,4 +27,14 @@ KinVault is currently a **Testnet-stage reference implementation** and is **not 
 - **Member list size:** `DataKey::MemberList` is stored as a `Vec<Address>` in instance storage. This is well-suited for household sizes (2–20 members) but is not designed for thousands of recipients.
 
 ## 6. Testnet Proof Token Note
-- The reproducible live Testnet flagship proof in `docs/EVIDENCE.md` uses the official Stellar Testnet Native XLM Stellar Asset Contract (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`, 7-decimal SEP-41 SAC) because Friendbot funds Testnet accounts with XLM automatically. The contract is token-agnostic across standard SEP-41 SACs (including Testnet/Mainnet USDC SAC).
+- The historical Testnet proof and the prepared current-artifact runbook use the seven-decimal native XLM SAC. Live USDC behavior and Testnet execution with the current release artifact remain unverified. [Evidence guide](EVIDENCE.md)
+- The browser check used a public-address fixture to read the historical vault from Testnet. Real Freighter signing, submission and receipt handling in a live browser remain unverified.
+- RPC transaction history is finite. If its retention window has moved past the ledger used to prepare a transaction, a missing receipt can remain inconclusive after network expiry. Retain the hash and check a source with archived transaction history before retrying.
+
+## Supported workflow and validation gaps
+
+- The full bonus payout and duplicate rejection have local release-WASM evidence. The Testnet payout for Member 2 remains unsigned and unsubmitted. The browser uses desktop Freighter. A browser wallet shim or a local RPC test does not establish real extension signing.
+- KinVault has no verified domestic NGN asset or bank round trip, verified production payment rail, or independent household study. Native Testnet XLM evidence does not validate stablecoin cash-out, NGN bill payments, or household adoption.
+- Essential bills require separate funding. A cap is permission to draw against shared liquidity. Member removal releases any unpaid bonus.
+- Use a known initialized contract and verify the administrator and token before funding. Fresh public deployments require safer initialization for production use. Arbitrary token contracts and issuer restrictions need asset-specific review. KinVault has not undergone an independent security audit and makes no production-readiness claim.
+- Receipts are per browser session. Save the transaction hash and check confirmation before retrying any uncertain payment. A fresh transaction can represent a second valid draw when permission and liquidity still allow it.

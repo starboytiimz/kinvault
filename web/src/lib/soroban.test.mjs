@@ -183,7 +183,7 @@ test("handles simulation failure, wallet cancellation and uncertain submission w
       sends++;
       throw new Error("connection interrupted");
     }
-    return { status: "NOT_FOUND", latestLedgerCloseTime: 4000000000 };
+    return { status: "NOT_FOUND", oldestLedger: 500, latestLedgerCloseTime: 4000000000 };
   });
   const spec = buildFundCall(contract, admin, 1n);
   const failSigning = () => { throw new Error("Wallet declined"); };
@@ -203,6 +203,28 @@ test("handles simulation failure, wallet cancellation and uncertain submission w
   assert.equal(refreshed.status, "FAILED");
   assert.match(refreshed.error, /expired/);
   assert.equal(sends, 1);
+});
+
+test("keeps a receipt pending if an expired transaction has fallen outside RPC history", async (t) => {
+  let oldestLedger = 502;
+  let unavailable = true;
+  const config = await startRpc(t, (method) => {
+    assert.equal(method, "getTransaction");
+    if (unavailable) throw new Error("RPC unavailable");
+    return { status: "NOT_FOUND", oldestLedger, latestLedgerCloseTime: 2000 };
+  });
+  const pending = { status: "PENDING", txHash: "ab".repeat(32), expiresAt: 1000, preparedAtLedger: 500 };
+
+  const interrupted = await refreshTransaction(config, pending);
+  assert.equal(interrupted.status, "PENDING");
+  assert.match(interrupted.error, /RPC could not confirm/);
+  unavailable = false;
+  const outsideHistory = await refreshTransaction(config, interrupted);
+  assert.equal(outsideHistory.status, "PENDING");
+  assert.equal(outsideHistory.txHash, pending.txHash);
+  assert.match(outsideHistory.error, /history no longer covers/);
+  oldestLedger = 501;
+  assert.equal((await refreshTransaction(config, outsideHistory)).status, "FAILED");
 });
 
 test("maps terminal transaction diagnostics to the outer contract failure", async (t) => {
