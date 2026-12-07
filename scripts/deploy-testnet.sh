@@ -10,6 +10,8 @@ if [[ "$NETWORK" != testnet ]]; then
   exit 2
 fi
 SOURCE_IDENTITY="${STELLAR_SOURCE:?Set STELLAR_SOURCE to the intended Testnet identity}"
+TOKEN_ID="${STELLAR_TOKEN_ID:?Set STELLAR_TOKEN_ID to the Testnet SEP-41 token contract ID}"
+ADMIN_ADDR="${STELLAR_ADMIN_ADDRESS:-$(stellar keys address "$SOURCE_IDENTITY")}"
 WASM_PATH="${CARGO_TARGET_DIR:-target}/wasm32v1-none/release/kinvault.wasm"
 
 echo "Building the locked KinVault release WASM..."
@@ -20,12 +22,17 @@ if [ ! -f "$WASM_PATH" ]; then
   exit 1
 fi
 
-echo "Deploying KinVault WASM to Stellar $NETWORK as $SOURCE_IDENTITY..."
+echo "Deploying and atomically initializing KinVault WASM to Stellar $NETWORK as $SOURCE_IDENTITY..."
 CONTRACT_ID=$(stellar contract deploy \
   --wasm "$WASM_PATH" \
   --source "$SOURCE_IDENTITY" \
-  --network "$NETWORK")
+  --network "$NETWORK" \
+  -- \
+  --admin "$ADMIN_ADDR" \
+  --token "$TOKEN_ID")
 
-echo "Deployed KinVault Contract ID: $CONTRACT_ID"
-echo "Verify the administrator and token after initialization before funding this instance."
+echo "Deployed and initialized KinVault Contract ID: $CONTRACT_ID"
+echo "Admin: $ADMIN_ADDR"
+echo "Token: $TOKEN_ID"
+echo "Verify admin and token via get_summary before funding this instance."
 echo "Set NEXT_PUBLIC_KINVAULT_CONTRACT_ID=$CONTRACT_ID in web/.env.local"

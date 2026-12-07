@@ -39,7 +39,10 @@ export type KinVaultMethod =
   | "release_bonus"
   | "set_frozen"
   | "withdraw"
-  | "admin_withdraw";
+  | "admin_withdraw"
+  | "propose_admin"
+  | "accept_admin"
+  | "cancel_admin_transfer";
 
 export interface ContractCallSpec {
   contractId: string;
@@ -219,6 +222,43 @@ export function buildReleaseBonusCall(
       { type: "address", value: member },
       { type: "i128", value: bonusStroops.toString() },
     ],
+  };
+}
+
+export function buildProposeAdminCall(
+  contractId: string,
+  admin: string,
+  newAdmin: string
+): ContractCallSpec {
+  return {
+    contractId,
+    method: "propose_admin",
+    sourceAccount: admin,
+    args: [{ type: "address", value: newAdmin }],
+  };
+}
+
+export function buildAcceptAdminCall(
+  contractId: string,
+  pendingAdmin: string
+): ContractCallSpec {
+  return {
+    contractId,
+    method: "accept_admin",
+    sourceAccount: pendingAdmin,
+    args: [],
+  };
+}
+
+export function buildCancelAdminTransferCall(
+  contractId: string,
+  admin: string
+): ContractCallSpec {
+  return {
+    contractId,
+    method: "cancel_admin_transfer",
+    sourceAccount: admin,
+    args: [],
   };
 }
 

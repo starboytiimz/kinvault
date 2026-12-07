@@ -44,16 +44,15 @@ WASM_SHA256="$(sha256sum "$WASM_PATH" | awk '{print $1}')"
 echo "Commit: $(git rev-parse HEAD)"
 echo "WASM SHA-256: $WASM_SHA256"
 
-echo "=== 2. Deploy KinVault to $NETWORK ==="
+echo "=== 2. Deploy and Atomically Initialize KinVault on $NETWORK ==="
 CONTRACT_ID="$(stellar contract deploy \
   --wasm "$WASM_PATH" \
   --source "$ADMIN_SOURCE" \
-  --network "$NETWORK")"
-echo "Deployed Contract ID: $CONTRACT_ID"
-
-echo "=== 3. Initialize Vault ==="
-stellar contract invoke --id "$CONTRACT_ID" --source "$ADMIN_SOURCE" --network "$NETWORK" -- \
-  init --admin "$ADMIN_ADDR" --token "$TOKEN_ID"
+  --network "$NETWORK" \
+  -- \
+  --admin "$ADMIN_ADDR" \
+  --token "$TOKEN_ID")"
+echo "Deployed and Initialized Contract ID: $CONTRACT_ID"
 
 echo "=== 4. Fund Vault with 200.0000000 tokens (2_000_000_000 stroops) ==="
 stellar contract invoke --id "$CONTRACT_ID" --source "$ADMIN_SOURCE" --network "$NETWORK" -- \

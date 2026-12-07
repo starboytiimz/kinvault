@@ -4,8 +4,7 @@ KinVault is currently a **Testnet-stage reference implementation** and is **not 
 
 ## 1. Unsupported Functionality
 - **No multi-asset vaults:** Each deployed KinVault contract manages exactly one SEP-41 token (configured at `init`).
-- **No multi-sig / co-admin governance:** Administration is controlled by a single `admin: Address`. (Using a Stellar multi-sig account or smart-wallet contract as `admin` is possible externally, but not natively managed by KinVault.)
-- **No two-step admin transfer:** `transfer_admin(new_admin)` transfers control immediately without an acceptance step.
+- **No multi-sig / co-admin governance:** Administration is controlled by a single `admin: Address`. (Using a Stellar multi-sig account or smart-wallet contract as `admin` is possible externally, but not natively managed by KinVault.) Admin handovers require two steps (`propose_admin` then `accept_admin`).
 - **No automatic push payouts:** Members must initiate (`withdraw`) their own withdrawals; there is no scheduled push-transfer keeper.
 - **No spending-category enforcement on-chain:** `label` (e.g., `"Tuition"`, `"Groceries"`) is descriptive metadata only; the contract cannot verify how withdrawn USDC is spent off-chain.
 - **No fiat on/off-ramp integration:** KinVault interacts strictly with SEP-41 tokens on Stellar; acquiring or cashing out USDC requires external Stellar anchors/wallets.
@@ -36,5 +35,5 @@ KinVault is currently a **Testnet-stage reference implementation** and is **not 
 - The full bonus payout and duplicate rejection have local release-WASM evidence. The Testnet payout for Member 2 remains unsigned and unsubmitted. The browser uses desktop Freighter. A browser wallet shim or a local RPC test does not establish real extension signing.
 - KinVault has no verified domestic NGN asset or bank round trip, verified production payment rail, or independent household study. Native Testnet XLM evidence does not validate stablecoin cash-out, NGN bill payments, or household adoption.
 - Essential bills require separate funding. A cap is permission to draw against shared liquidity. Member removal releases any unpaid bonus.
-- Use a known initialized contract and verify the administrator and token before funding. Fresh public deployments require safer initialization for production use. Arbitrary token contracts and issuer restrictions need asset-specific review. KinVault has not undergone an independent security audit and makes no production-readiness claim.
+- Fresh deployments use an atomic `__constructor` and two-step admin handover. The earlier Testnet instance (`CBOZGUZN...`) remains on the pre-hardening `78238680...` WASM until redeployed. Arbitrary token contracts and issuer restrictions need asset-specific review. KinVault has not undergone an independent security audit and makes no production-readiness claim.
 - Receipts are per browser session. Save the transaction hash and check confirmation before retrying any uncertain payment. A fresh transaction can represent a second valid draw when permission and liquidity still allow it.

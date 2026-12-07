@@ -22,7 +22,7 @@ The household `admin` is a **trusted custodial manager** with the following powe
 - Add, update, pause, or remove any member (`set_member`, `update_cap`, `set_member_paused`, `remove_member`).
 - Release backed bonuses (`release_bonus`) and freeze or unfreeze member withdrawals (`set_frozen`).
 - Reclaim unreserved funds via `admin_withdraw`, including while `frozen == true` (explicit emergency-recovery policy).
-- Transfer administration to a new address (`transfer_admin`).
+- Propose or cancel an administrator handover (`propose_admin`, `cancel_admin_transfer`); the proposed recipient must explicitly call `accept_admin` before ownership transfers.
 
 **Important trust caveat:** Because `remove_member` releases a removed member's unspent `bonus_balance` back to unreserved funds, a malicious admin could remove a member and then call `admin_withdraw`. KinVault is designed for household trust hierarchies (parent/guardian/household manager), not adversarial trustless escrow against a malicious admin.
 
@@ -30,7 +30,7 @@ The household `admin` is a **trusted custodial manager** with the following powe
 
 ## 4. Known Security Limitations
 
-1. **Initialization and ownership:** The first successful initialization sets the administrator. Verify the administrator and token before funding a new instance. `transfer_admin(new_admin)` takes effect immediately without requiring the recipient to accept. An incorrect address may permanently lock admin controls.
+1. **Initialization and ownership:** Fresh deployments bind `admin` and `token` atomically in `__constructor` during contract creation, preventing front-run initialization. Administrator handovers use a two-step `propose_admin` -> `accept_admin` flow (with `cancel_admin_transfer`), so the current admin keeps control until the intended recipient signs. Always verify the deployed contract's `admin` and `token` before funding. (The earlier Testnet demonstration instance `CBOZGUZN...` runs the prior `78238680...` artifact and is already initialized.)
 2. **Liquidity and issuer controls.** Regular payouts can fail when unreserved liquidity is exhausted. An external token issuer action can leave the vault insolvent or block transfers. Balance-dependent operations reject a negative unreserved balance. New funding or removal of an outstanding bonus can restore solvency.
 3. **SEP-41 token assumptions:** KinVault assumes standard, non-fee-on-transfer, non-rebasing SEP-41 tokens (such as Stellar USDC SAC) where `transfer(from, to, amount)` moves exactly `amount`. Fee-on-transfer or malicious custom tokens are not supported and have not been tested.
 4. **No external security audit:** This contract has not undergone an independent third-party smart-contract audit and is **not production-ready for mainnet funds**.

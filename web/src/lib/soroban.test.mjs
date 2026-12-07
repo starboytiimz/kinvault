@@ -4,7 +4,8 @@ import { createServer } from "node:http";
 import test from "node:test";
 import * as sdk from "@stellar/stellar-sdk";
 import {
-  buildAdminWithdrawCall, buildFreezeCall, buildFundCall, buildInitCall, buildReleaseBonusCall,
+  buildAcceptAdminCall, buildAdminWithdrawCall, buildCancelAdminTransferCall, buildFreezeCall,
+  buildFundCall, buildInitCall, buildProposeAdminCall, buildReleaseBonusCall,
   buildRemoveMemberCall, buildSetMemberCall, buildSetMemberPausedCall, buildWithdrawCall,
   fetchVaultStateRpc, refreshTransaction, submitContractCall,
 } from "./soroban.ts";
@@ -124,6 +125,9 @@ test("encodes each flagship action with typed XDR, signs and submits, then confi
     buildReleaseBonusCall(contract, admin, member, 4n), buildFreezeCall(contract, admin, true),
     buildWithdrawCall(contract, admin, 5n), buildRemoveMemberCall(contract, admin, member),
     buildAdminWithdrawCall(contract, admin, 6n),
+    buildProposeAdminCall(contract, admin, member),
+    buildAcceptAdminCall(contract, admin),
+    buildCancelAdminTransferCall(contract, admin),
   ];
   let signedEnvelope;
   let submitted = 0;

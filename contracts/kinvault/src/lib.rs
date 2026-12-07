@@ -9,9 +9,10 @@ mod test;
 
 use errors::VaultError;
 use events::{
-    AdminTransferred, AdminWithdrawn, AllowanceWithdrawn, BonusReleased, BonusWithdrawn,
-    CapUpdated, MemberConfigured, MemberLabelUpdated, MemberPauseChanged, MemberRemoved,
-    VaultFreezeChanged, VaultFunded, VaultInitialized,
+    AdminTransferCancelled, AdminTransferProposed, AdminTransferred, AdminWithdrawn,
+    AllowanceWithdrawn, BonusReleased, BonusWithdrawn, CapUpdated, MemberConfigured,
+    MemberLabelUpdated, MemberPauseChanged, MemberRemoved, VaultFreezeChanged, VaultFunded,
+    VaultInitialized,
 };
 use soroban_sdk::{contract, contractimpl, token, Address, Env, String, Vec};
 use types::{DataKey, MemberAllowance, VaultConfig, VaultSummary};
@@ -96,17 +97,13 @@ pub struct KinVaultContract;
 
 #[contractimpl]
 impl KinVaultContract {
-    /// Initialize a household allowance vault controlled by `admin` using SEP-41 `token` (e.g. USDC).
-    /// All token amounts in this contract are denominated in the token's smallest integer unit
-    /// (e.g., 7-decimal stroops for Stellar USDC, where 1 USDC = 10_000_000).
-    pub fn init(env: Env, admin: Address, token: Address) -> Result<(), VaultError> {
-        if env.storage().instance().has(&DataKey::Config) {
-            return Err(VaultError::AlreadyInitialized);
-        }
+    /// Atomically initialize a household allowance vault at deployment time, controlled by
+    /// `admin` using SEP-41 `token`. All token amounts are denominated in the token's smallest
+    /// integer unit (e.g., 7-decimal stroops where 1 unit = 10_000_000).
+    pub fn __constructor(env: Env, admin: Address, token: Address) -> Result<(), VaultError> {
         if token == env.current_contract_address() || admin == env.current_contract_address() {
             return Err(VaultError::InvalidAddress);
         }
-        admin.require_auth();
 
         let cfg = VaultConfig {
             admin: admin.clone(),
@@ -516,25 +513,76 @@ impl KinVaultContract {
         Ok(remaining_balance)
     }
 
-    /// Transfer vault administration to a new household manager address.
-    pub fn transfer_admin(env: Env, new_admin: Address) -> Result<(), VaultError> {
-        let mut cfg = load_config(&env)?;
+    /// Propose a new vault administrator. The current admin retains sole control until the
+    /// proposed recipient explicitly calls `accept_admin`.
+    pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), VaultError> {
+        let cfg = load_config(&env)?;
         cfg.admin.require_auth();
-        if new_admin == env.current_contract_address() {
+        if new_admin == env.current_contract_address() || new_admin == cfg.admin {
             return Err(VaultError::InvalidAddress);
         }
 
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        refresh_vault_ttl(&env);
+
+        AdminTransferProposed {
+            current_admin: cfg.admin,
+            pending_admin: new_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Accept a pending administrator handover. Only the proposed recipient can authorize this.
+    pub fn accept_admin(env: Env) -> Result<(), VaultError> {
+        let mut cfg = load_config(&env)?;
+        let pending_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(VaultError::NoPendingAdmin)?;
+        pending_admin.require_auth();
+
         let old_admin = cfg.admin.clone();
-        cfg.admin = new_admin.clone();
+        cfg.admin = pending_admin.clone();
         env.storage().instance().set(&DataKey::Config, &cfg);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
         refresh_vault_ttl(&env);
 
         AdminTransferred {
             old_admin,
-            new_admin,
+            new_admin: pending_admin,
         }
         .publish(&env);
         Ok(())
+    }
+
+    /// Cancel an unaccepted administrator transfer proposal.
+    pub fn cancel_admin_transfer(env: Env) -> Result<(), VaultError> {
+        let cfg = load_config(&env)?;
+        cfg.admin.require_auth();
+        let cancelled_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(VaultError::NoPendingAdmin)?;
+
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        refresh_vault_ttl(&env);
+
+        AdminTransferCancelled {
+            admin: cfg.admin,
+            cancelled_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Return the pending administrator address if a two-step handover is in progress.
+    pub fn get_pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
     }
 
     /// Return an aggregated vault summary combining config, live balance, solvency figures,

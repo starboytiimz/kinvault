@@ -18,4 +18,5 @@ pub enum VaultError {
     InvalidAddress = 12,
     ArithmeticUnderflow = 13,
     TokenTransferFailed = 14,
+    NoPendingAdmin = 15,
 }

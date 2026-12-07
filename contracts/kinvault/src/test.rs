@@ -32,9 +32,8 @@ fn setup_vault(
     let token_client = TokenClient::new(env, &token_id);
     let token_admin = StellarAssetClient::new(env, &token_id);
 
-    let contract_id = env.register(KinVaultContract, ());
+    let contract_id = env.register(KinVaultContract, (&admin, &token_id));
     let client = KinVaultContractClient::new(env, &contract_id);
-    client.init(&admin, &token_id);
 
     (
         client,
@@ -51,61 +50,11 @@ fn setup_vault(
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_vault_init_validations_and_pre_init_rejections() {
+fn test_atomic_constructor_initializes_vault_and_two_step_admin_handover() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let contract_id = env.register(KinVaultContract, ());
-    let client = KinVaultContractClient::new(&env, &contract_id);
-    let admin = Address::generate(&env);
-    let issuer = Address::generate(&env);
-    let sac = env.register_stellar_asset_contract_v2(issuer);
-    let token_id = sac.address();
-    let member = Address::generate(&env);
-
-    // Pre-init calls must return NotInitialized
-    assert_eq!(client.try_get_vault(), Err(Ok(VaultError::NotInitialized)));
-    assert_eq!(
-        client.try_vault_balance(),
-        Err(Ok(VaultError::NotInitialized))
-    );
-    assert_eq!(
-        client.try_get_summary(),
-        Err(Ok(VaultError::NotInitialized))
-    );
-    assert_eq!(
-        client.try_available_for_admin_withdraw(),
-        Err(Ok(VaultError::NotInitialized))
-    );
-    assert_eq!(
-        client.try_fund(&admin, &(10 * USDC)),
-        Err(Ok(VaultError::NotInitialized))
-    );
-    assert_eq!(
-        client.try_set_member(&member, &String::from_str(&env, "Kid"), &(10 * USDC), &DAY),
-        Err(Ok(VaultError::NotInitialized))
-    );
-    assert_eq!(
-        client.try_set_frozen(&true),
-        Err(Ok(VaultError::NotInitialized))
-    );
-    assert_eq!(
-        client.try_admin_withdraw(&(10 * USDC)),
-        Err(Ok(VaultError::NotInitialized))
-    );
-    assert_eq!(
-        client.try_transfer_admin(&member),
-        Err(Ok(VaultError::NotInitialized))
-    );
-
-    // Self-referential token address must be rejected
-    assert_eq!(
-        client.try_init(&admin, &contract_id),
-        Err(Ok(VaultError::InvalidAddress))
-    );
-
-    // Valid init succeeds
-    client.init(&admin, &token_id);
+    let (client, _cid, admin, token_id, _token, _token_admin) = setup_vault(&env);
     let cfg = client.get_vault();
     assert_eq!(cfg.admin, admin);
     assert_eq!(cfg.token, token_id);
@@ -116,12 +65,60 @@ fn test_vault_init_validations_and_pre_init_rejections() {
     assert_eq!(cfg.total_admin_withdrawn, 0);
     assert_eq!(cfg.total_reserved_bonuses, 0);
     assert_eq!(client.member_count(), 0);
+    assert_eq!(client.get_pending_admin(), None);
 
-    // Double init must be rejected
+    // Accepting or cancelling without a pending proposal fails cleanly
     assert_eq!(
-        client.try_init(&admin, &token_id),
-        Err(Ok(VaultError::AlreadyInitialized))
+        client.try_accept_admin(),
+        Err(Ok(VaultError::NoPendingAdmin))
     );
+    assert_eq!(
+        client.try_cancel_admin_transfer(),
+        Err(Ok(VaultError::NoPendingAdmin))
+    );
+
+    // Proposing current admin is rejected
+    assert_eq!(
+        client.try_propose_admin(&admin),
+        Err(Ok(VaultError::InvalidAddress))
+    );
+
+    // Propose a candidate, verify old admin keeps authority, then cancel
+    let first_candidate = Address::generate(&env);
+    client.propose_admin(&first_candidate);
+    assert_eq!(client.get_pending_admin(), Some(first_candidate));
+    assert_eq!(client.get_vault().admin, admin);
+    client.cancel_admin_transfer();
+    assert_eq!(client.get_pending_admin(), None);
+
+    // Propose a second candidate and accept
+    let new_admin = Address::generate(&env);
+    client.propose_admin(&new_admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+    client.accept_admin();
+    assert_eq!(client.get_vault().admin, new_admin);
+    assert_eq!(client.get_pending_admin(), None);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #12)")]
+fn test_constructor_rejects_self_referential_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let cid = Address::generate(&env);
+    env.register_at(&cid, KinVaultContract, (&admin, &cid));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #12)")]
+fn test_constructor_rejects_self_referential_admin() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let issuer = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(issuer);
+    let cid = Address::generate(&env);
+    env.register_at(&cid, KinVaultContract, (&cid, &sac.address()));
 }
 
 #[test]
@@ -582,7 +579,7 @@ fn test_vault_address_cannot_be_a_transfer_counterparty() {
         Err(Ok(VaultError::InvalidAddress))
     );
     assert_eq!(
-        client.try_transfer_admin(&cid),
+        client.try_propose_admin(&cid),
         Err(Ok(VaultError::InvalidAddress))
     );
     assert_eq!(client.get_summary(), before);
@@ -696,16 +693,17 @@ fn test_option_a_backed_bonuses_and_admin_withdraw_solvency() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[should_panic(expected = "HostError: Error(Auth, InvalidAction)")]
-fn test_auth_failure_unauthorized_init() {
+fn test_constructor_binds_admin_and_token_atomically() {
     let env = Env::default();
-    let contract_id = env.register(KinVaultContract, ());
-    let client = KinVaultContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
     let issuer = Address::generate(&env);
     let sac = env.register_stellar_asset_contract_v2(issuer);
-    env.set_auths(&[]);
-    client.init(&admin, &sac.address());
+    let token_id = sac.address();
+    let cid = env.register(KinVaultContract, (&admin, &token_id));
+    let client = KinVaultContractClient::new(&env, &cid);
+    let cfg = client.get_vault();
+    assert_eq!(cfg.admin, admin);
+    assert_eq!(cfg.token, token_id);
 }
 
 #[test]
@@ -816,13 +814,37 @@ fn test_auth_failure_unauthorized_admin_withdraw() {
 
 #[test]
 #[should_panic(expected = "HostError: Error(Auth, InvalidAction)")]
-fn test_auth_failure_unauthorized_transfer_admin() {
+fn test_auth_failure_unauthorized_propose_admin() {
     let env = Env::default();
     env.mock_all_auths();
     let (client, _cid, _admin, _tid, _token, _token_admin) = setup_vault(&env);
     let attacker = Address::generate(&env);
     env.set_auths(&[]);
-    client.transfer_admin(&attacker);
+    client.propose_admin(&attacker);
+}
+
+#[test]
+#[should_panic(expected = "HostError: Error(Auth, InvalidAction)")]
+fn test_auth_failure_wrong_recipient_cannot_accept_admin() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, cid, _admin, _tid, _token, _token_admin) = setup_vault(&env);
+    let intended = Address::generate(&env);
+    let attacker = Address::generate(&env);
+    client.propose_admin(&intended);
+
+    env.set_auths(&[]);
+    client
+        .mock_auths(&[MockAuth {
+            address: &attacker,
+            invoke: &MockAuthInvoke {
+                contract: &cid,
+                fn_name: "accept_admin",
+                args: ().into_val(&env),
+                sub_invokes: &[],
+            },
+        }])
+        .accept_admin();
 }
 
 #[test]
@@ -863,7 +885,9 @@ fn test_auth_failure_previous_admin_loses_privileges_after_transfer() {
     let (client, cid, old_admin, _tid, _token, _token_admin) = setup_vault(&env);
     let new_admin = Address::generate(&env);
 
-    client.transfer_admin(&new_admin);
+    client.propose_admin(&new_admin);
+    assert_eq!(client.get_vault().admin, old_admin);
+    client.accept_admin();
     assert_eq!(client.get_vault().admin, new_admin);
 
     // Old admin signs set_frozen(true) -> MUST FAIL because new_admin is now required
@@ -912,7 +936,8 @@ fn test_new_admin_succeeds_with_explicit_mock_auth() {
     let (client, cid, _old_admin, _tid, _token, _token_admin) = setup_vault(&env);
     let new_admin = Address::generate(&env);
 
-    client.transfer_admin(&new_admin);
+    client.propose_admin(&new_admin);
+    client.accept_admin();
 
     env.set_auths(&[]);
     client
@@ -1123,9 +1148,8 @@ fn test_failed_member_token_payout_preserves_pending_period_reset_and_bonus() {
     sac.issuer().set_flag(IssuerFlags::RevocableFlag);
     let token = TokenClient::new(&env, &sac.address());
     let token_admin = StellarAssetClient::new(&env, &sac.address());
-    let cid = env.register(KinVaultContract, ());
+    let cid = env.register(KinVaultContract, (&admin, &sac.address()));
     let client = KinVaultContractClient::new(&env, &cid);
-    client.init(&admin, &sac.address());
     let member = Address::generate(&env);
     token_admin.mint(&admin, &100);
     client.fund(&admin, &100);
@@ -1250,7 +1274,25 @@ fn test_all_mutating_actions_emit_contract_events() {
     );
     client.set_frozen(&false);
     assert_event("vault_freeze_changed", &admin, flag("frozen", false));
-    client.transfer_admin(&new_admin);
+    client.propose_admin(&new_admin);
+    assert_event(
+        "admin_transfer_proposed",
+        &admin,
+        address("pending_admin", &new_admin),
+    );
+    client.cancel_admin_transfer();
+    assert_event(
+        "admin_transfer_cancelled",
+        &admin,
+        address("cancelled_admin", &new_admin),
+    );
+    client.propose_admin(&new_admin);
+    assert_event(
+        "admin_transfer_proposed",
+        &admin,
+        address("pending_admin", &new_admin),
+    );
+    client.accept_admin();
     assert_event(
         "admin_transferred",
         &admin,

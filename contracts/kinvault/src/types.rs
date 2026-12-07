@@ -7,6 +7,7 @@ pub enum DataKey {
     Member(Address),
     MemberList,
     LastMemberTtlRefresh,
+    PendingAdmin,
 }
 
 #[contracttype]

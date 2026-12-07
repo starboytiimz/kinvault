@@ -46,6 +46,7 @@ export const VAULT_ERROR_MESSAGES: Record<number, string> = {
   12: "InvalidAddress: The address cannot be used for this vault action.",
   13: "ArithmeticUnderflow: The vault could not reconcile its balance and reservations.",
   14: "TokenTransferFailed: The token rejected the transfer. Check the token balance, trustline and transfer permissions.",
+  15: "NoPendingAdmin: No administrator handover proposal is currently pending.",
 };
 
 export function parseTokenAmount(raw: string, decimals: number): bigint {

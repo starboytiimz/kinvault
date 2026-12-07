@@ -15,9 +15,9 @@ A fresh read of Testnet ledger 6121770 matched the rebuilt and installed WASM ha
 
 ## Prior verification records
 
-Run `./scripts/verify-all.sh` from the repository root. The runtime-assurance working tree passed 35 native contract tests, four optimized release-WASM scenarios and 13 web tests, as well as Rust formatting, Clippy, TypeScript and the production web build.
+Run `./scripts/verify-all.sh` from the repository root. The hardened local working tree (atomic `__constructor` and two-step `propose_admin` / `accept_admin` / `cancel_admin_transfer` handover) passed 38 native contract tests, six optimized release-WASM scenarios, and 13 web tests, as well as Rust formatting, Clippy, TypeScript, and the production web build.
 
-The latest local contract build was 21,103 bytes with SHA-256 `7823868091edd22a45e0370dd7d04ebfc7d0310bd532be8cb972a32ef1a665ae`. The production and full npm audits reported zero findings after the scoped parser updates.
+The hardened local contract build is 22,560 bytes with SHA-256 `87be49d8fb75e9b3c089fe92703b5c560bd61630ca229f36a814e7749588968c` (25 exported functions). It has not yet been redeployed to Testnet; the live Testnet instance (`CBOZGUZN...`) below remains on the prior 21,103-byte artifact (`7823868091edd22a45e0370dd7d04ebfc7d0310bd532be8cb972a32ef1a665ae`). The production and full npm audits reported zero high-severity findings after the scoped parser updates.
 
 The hosted CI and live Testnet records below apply to the revision and artifact identified in each section.
 
@@ -25,7 +25,8 @@ The hosted CI and live Testnet records below apply to the revision and artifact 
 
 ## 1. Environment & Toolchain Verified
 
-- Hosted CI passed on `main` at `58a0eef600cea3f5d2c6280fff9ee263f224d830`. The run covered 39 contract tests, including release-WASM scenarios, and 12 web tests, plus the build and static checks. The runtime-assurance web and dependency changes were verified locally. [GitHub Actions run 47679021187](https://github.com/starboytiimz/kinvault/actions/runs/47679021187)
+- Hosted CI passed on public `main` at `d1051a1c8d0afb87b3f22f167f2256904f2cf165` (MIT-licensed pre-hardening revision, 35 native + 5 release-WASM tests, 13 web tests, npm high-severity audit, and syntax checks). [GitHub Actions run 47788869735](https://github.com/starboytiimz/kinvault/actions/runs/47788869735)
+- Earlier hosted CI passed on `main` at `58a0eef600cea3f5d2c6280fff9ee263f224d830`. [GitHub Actions run 47679021187](https://github.com/starboytiimz/kinvault/actions/runs/47679021187)
 - `rustc 1.95.0 (59807616e 2026-04-14)`
 - `cargo 1.95.0 (f2d3ce0bd 2026-03-21)`
 - Rust targets: `wasm32v1-none`, `wasm32-unknown-unknown`, `x86_64-unknown-linux-gnu`

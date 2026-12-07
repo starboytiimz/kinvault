@@ -188,11 +188,10 @@ fn run_model(wasm: Option<&[u8]>) {
         let token_id = asset(&env, &admin);
         let token = TokenClient::new(&env, &token_id);
         let cid = match wasm {
-            Some(wasm) => env.register(wasm, ()),
-            None => env.register(KinVaultContract, ()),
+            Some(wasm) => env.register(wasm, (&admin, &token_id)),
+            None => env.register(KinVaultContract, (&admin, &token_id)),
         };
         let vault = KinVaultContractClient::new(&env, &cid);
-        vault.init(&admin, &token_id);
         StellarAssetClient::new(&env, &token_id).mint(&admin, &INITIAL_TOKENS);
         let members: [Address; MEMBER_COUNT] = std::array::from_fn(|_| Address::generate(&env));
         let label = String::from_str(&env, "Member");
@@ -421,9 +420,8 @@ fn release_wasm_flagship_reconciles_two_members_and_bonus_payout() {
     let second = Address::generate(&env);
     let token_id = asset(&env, &admin);
     let token = TokenClient::new(&env, &token_id);
-    let cid = env.register(release_wasm().as_slice(), ());
+    let cid = env.register(release_wasm().as_slice(), (&admin, &token_id));
     let vault = KinVaultContractClient::new(&env, &cid);
-    vault.init(&admin, &token_id);
     StellarAssetClient::new(&env, &token_id).mint(&admin, &(100 * UNIT));
     assert_eq!(vault.fund(&admin, &(100 * UNIT)), 100 * UNIT);
     vault.set_member(
@@ -550,9 +548,8 @@ fn release_wasm_restores_expired_vault_and_member_in_recording_host() {
     let admin = Address::generate(&env);
     let member = Address::generate(&env);
     let token_id = asset(&env, &admin);
-    let cid = env.register(release_wasm().as_slice(), ());
+    let cid = env.register(release_wasm().as_slice(), (&admin, &token_id));
     let vault = KinVaultContractClient::new(&env, &cid);
-    vault.init(&admin, &token_id);
     StellarAssetClient::new(&env, &token_id).mint(&admin, &100);
     vault.fund(&admin, &100);
     vault.set_member(
@@ -625,9 +622,8 @@ fn release_wasm_enforces_scoped_member_and_admin_authorization() {
     let member = Address::generate(&env);
     let token_id = asset(&env, &admin);
     let token = TokenClient::new(&env, &token_id);
-    let cid = env.register(release_wasm().as_slice(), ());
+    let cid = env.register(release_wasm().as_slice(), (&admin, &token_id));
     let vault = KinVaultContractClient::new(&env, &cid);
-    vault.init(&admin, &token_id);
     StellarAssetClient::new(&env, &token_id).mint(&admin, &100);
     vault.fund(&admin, &100);
     vault.set_member(
@@ -700,9 +696,8 @@ fn release_wasm_rejects_token_failures_and_reconciles_external_balance_changes()
     let token_id = asset(&env, &admin);
     let token_admin = StellarAssetClient::new(&env, &token_id);
     let token = TokenClient::new(&env, &token_id);
-    let cid = env.register(release_wasm().as_slice(), ());
+    let cid = env.register(release_wasm().as_slice(), (&admin, &token_id));
     let vault = KinVaultContractClient::new(&env, &cid);
-    vault.init(&admin, &token_id);
     token_admin.mint(&admin, &150);
     vault.fund(&admin, &100);
     vault.set_member(
@@ -775,4 +770,100 @@ fn release_wasm_rejects_token_failures_and_reconciles_external_balance_changes()
     );
     assert!(env.events().all().events().is_empty());
     assert_eq!(env.to_ledger_snapshot(), before);
+}
+
+#[test]
+#[ignore = "requires a Stellar CLI release artifact via KINVAULT_RELEASE_WASM"]
+fn release_wasm_enforces_atomic_constructor_and_two_step_admin_handover() {
+    let env = new_env();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let new_admin = Address::generate(&env);
+    let bystander = Address::generate(&env);
+    let token_id = asset(&env, &admin);
+    let cid = env.register(release_wasm().as_slice(), (&admin, &token_id));
+    let vault = KinVaultContractClient::new(&env, &cid);
+
+    // Configuration is live immediately upon deployment with no separate init call
+    assert_eq!(vault.get_vault().admin, admin);
+    assert_eq!(vault.get_vault().token, token_id);
+    assert_eq!(vault.get_pending_admin(), None);
+
+    // Propose handover; old admin keeps authority until acceptance
+    vault.propose_admin(&new_admin);
+    assert_eq!(vault.get_pending_admin(), Some(new_admin.clone()));
+    assert_eq!(vault.get_vault().admin, admin);
+
+    env.set_auths(&[]);
+    // Bystander cannot accept
+    assert_eq!(
+        vault
+            .mock_auths(&[MockAuth {
+                address: &bystander,
+                invoke: &MockAuthInvoke {
+                    contract: &cid,
+                    fn_name: "accept_admin",
+                    args: ().into_val(&env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_accept_admin(),
+        Err(Err(soroban_sdk::InvokeError::Abort))
+    );
+    // Old admin still controls freeze before acceptance
+    vault
+        .mock_auths(&[MockAuth {
+            address: &admin,
+            invoke: &MockAuthInvoke {
+                contract: &cid,
+                fn_name: "set_frozen",
+                args: (true,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }])
+        .set_frozen(&true);
+    assert!(vault.get_vault().frozen);
+
+    // Intended recipient accepts and becomes sole admin
+    vault
+        .mock_auths(&[MockAuth {
+            address: &new_admin,
+            invoke: &MockAuthInvoke {
+                contract: &cid,
+                fn_name: "accept_admin",
+                args: ().into_val(&env),
+                sub_invokes: &[],
+            },
+        }])
+        .accept_admin();
+    assert_eq!(vault.get_vault().admin, new_admin);
+    assert_eq!(vault.get_pending_admin(), None);
+
+    // Old admin is now rejected; new admin can unfreeze
+    assert_eq!(
+        vault
+            .mock_auths(&[MockAuth {
+                address: &admin,
+                invoke: &MockAuthInvoke {
+                    contract: &cid,
+                    fn_name: "set_frozen",
+                    args: (false,).into_val(&env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_set_frozen(&false),
+        Err(Err(soroban_sdk::InvokeError::Abort))
+    );
+    vault
+        .mock_auths(&[MockAuth {
+            address: &new_admin,
+            invoke: &MockAuthInvoke {
+                contract: &cid,
+                fn_name: "set_frozen",
+                args: (false,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }])
+        .set_frozen(&false);
+    assert!(!vault.get_vault().frozen);
 }
