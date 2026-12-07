@@ -7,7 +7,8 @@ import {
   buildAcceptAdminCall, buildAdminWithdrawCall, buildCancelAdminTransferCall, buildFreezeCall,
   buildFundCall, buildInitCall, buildProposeAdminCall, buildReleaseBonusCall,
   buildRemoveMemberCall, buildSetMemberCall, buildSetMemberPausedCall, buildWithdrawCall,
-  fetchVaultStateRpc, refreshTransaction, submitContractCall,
+  fetchVaultStateRpc, fetchVaultTtlDiagnostics, previewContractCallFee, refreshTransaction,
+  submitContractCall,
 } from "./soroban.ts";
 
 const signer = sdk.Keypair.random();
@@ -41,7 +42,12 @@ async function startRpc(t, respond) {
       let body = "";
       for await (const chunk of req) body += chunk;
       const { id, method, params } = JSON.parse(body);
-      const result = method === "getLedgerEntries" ? {
+      const isAccountLookup =
+        method === "getLedgerEntries" &&
+        Array.isArray(params?.keys) &&
+        params.keys.length === 1 &&
+        params.keys[0] === accountKey.toXDR("base64");
+      const result = isAccountLookup ? {
         latestLedger: 500,
         entries: [{ key: accountKey.toXDR("base64"), xdr: accountState.toXDR("base64"), lastModifiedLedgerSeq: 499 }],
       } : method === "getNetwork" ? { passphrase: networkPassphrase } : await respond(method, params);
@@ -259,4 +265,85 @@ test("maps terminal transaction diagnostics to the outer contract failure", asyn
   const result = await refreshTransaction(config, {status: "PENDING", txHash: tx.hash().toString("hex")});
   assert.equal(result.status, "FAILED", result.error);
   assert.match(result.error, /TokenTransferFailed/);
+});
+
+test("previews Soroban resource and envelope fees before wallet signing and supports cancel", async (t) => {
+  const spec = buildWithdrawCall(contract, admin, 250_000_000n);
+  const config = await startRpc(t, (method) => {
+    if (method === "simulateTransaction") return simulated(number(0n));
+    return {};
+  });
+  const preview = await previewContractCallFee(config, spec);
+  assert.equal(preview.latestLedger, 500);
+  assert.equal(preview.minResourceFeeStroops, 100n);
+  assert.equal(preview.maxEnvelopeFeeStroops, 200n);
+  assert.equal(preview.method, "withdraw");
+
+  let signCalled = false;
+  const cancelled = await submitContractCall(
+    config,
+    spec,
+    async () => {
+      signCalled = true;
+      return "";
+    },
+    { attempts: 1, intervalMs: 1 },
+    () => false
+  );
+  assert.equal(signCalled, false);
+  assert.equal(cancelled.status, "ERROR");
+  assert.match(cancelled.error, /cancelled after fee preview/);
+});
+
+test("classifies vault instance and member TTL headroom as OK, LOW, or ARCHIVED", async (t) => {
+  const member2 = sdk.Keypair.fromRawEd25519Seed(Buffer.alloc(32, 4)).publicKey();
+  const contractAddr = sdk.Address.fromString(contract).toScVal().address();
+  const instanceKey = sdk.xdr.LedgerKey.contractData(
+    new sdk.xdr.LedgerKeyContractData({
+      contract: contractAddr,
+      key: sdk.xdr.ScVal.scvLedgerKeyContractInstance(),
+      durability: sdk.xdr.ContractDataDurability.persistent(),
+    })
+  );
+  const member1Key = sdk.xdr.LedgerKey.contractData(
+    new sdk.xdr.LedgerKeyContractData({
+      contract: contractAddr,
+      key: sdk.xdr.ScVal.scvVec([
+        sdk.xdr.ScVal.scvSymbol("Member"),
+        sdk.Address.fromString(member).toScVal(),
+      ]),
+      durability: sdk.xdr.ContractDataDurability.persistent(),
+    })
+  );
+  const validEntryXdr = new sdk.xdr.LedgerEntryData.contractData(
+    new sdk.xdr.ContractDataEntry({
+      ext: new sdk.xdr.ExtensionPoint(0),
+      contract: contractAddr,
+      key: sdk.xdr.ScVal.scvLedgerKeyContractInstance(),
+      durability: sdk.xdr.ContractDataDurability.persistent(),
+      val: sdk.xdr.ScVal.scvVoid(),
+    })
+  ).toXDR("base64");
+  const config = await startRpc(t, (method) => {
+    if (method === "getLedgerEntries") {
+      return {
+        latestLedger: 100_000,
+        entries: [
+          { key: instanceKey.toXDR("base64"), xdr: validEntryXdr, liveUntilLedgerSeq: 220_000, lastModifiedLedgerSeq: 99_000 },
+          { key: member1Key.toXDR("base64"), xdr: validEntryXdr, liveUntilLedgerSeq: 110_000, lastModifiedLedgerSeq: 99_000 },
+        ],
+      };
+    }
+    return {};
+  });
+  const diag = await fetchVaultTtlDiagnostics(config, [member, member2]);
+  assert.equal(diag.latestLedger, 100_000);
+  assert.equal(diag.instance.status, "OK");
+  assert.equal(diag.instance.remainingLedgers, 120_000);
+  assert.equal(diag.members[0].status, "LOW");
+  assert.equal(diag.members[0].remainingLedgers, 10_000);
+  assert.equal(diag.members[1].status, "ARCHIVED");
+  assert.equal(diag.members[1].remainingLedgers, 0);
+  assert.match(diag.members[1].guidance, /restore/i);
+  assert.equal(diag.needsAttention, true);
 });

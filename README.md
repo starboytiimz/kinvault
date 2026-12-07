@@ -27,7 +27,7 @@ Open localhost port 3000, enter the [existing Testnet contract ID](docs/EVIDENCE
 
 ## Verified scope
 
-The live evidence is for native **Testnet XLM**. The contract takes a compatible token contract address at initialization. Native XLM proof does not establish support for a particular issued token or payment provider. Local release-WASM execution covers the full bonus lifecycle. The historical Testnet ledger confirms funding, a member withdrawal, bonus backing and recovery of unreserved funds. Member 2's final Testnet bonus payout has only been simulated.
+The live evidence is for native **Testnet XLM**. The contract takes a compatible token contract address at atomic deployment (`__constructor`) and uses two-step admin handover (`propose_admin` and `accept_admin`). Native XLM proof does not establish support for a particular issued token or payment provider. Both local release-WASM execution and the live Stellar Testnet deployment (`CBBB5FG36P2MRJCW7PP65GW74NXOHAAIMXXGGHUSQZVICHJRRJ6C4NOM`, WASM `87be49d8...`) confirm two independent member withdrawals, backed bonus reservation, frozen unreserved recovery, and Member 2's settled 25 XLM bonus payout reconciling to 0. Real browser Freighter signing remains unverified.
 
 There is no verified NGN route, verified production payment rail, independent household study, independent security audit, or production-readiness claim. [Evidence](docs/EVIDENCE.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 

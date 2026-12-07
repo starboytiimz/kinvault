@@ -9,7 +9,7 @@ use soroban_sdk::{
     },
     token::{Client as TokenClient, StellarAssetClient},
     xdr::{LedgerKey, ScVal},
-    Address, Env, IntoVal, String, TryIntoVal, Val,
+    Address, Env, IntoVal, String, Symbol, TryIntoVal, Val,
 };
 
 const MEMBER_COUNT: usize = 3;
@@ -778,23 +778,69 @@ fn release_wasm_enforces_atomic_constructor_and_two_step_admin_handover() {
     let env = new_env();
     env.mock_all_auths();
     let admin = Address::generate(&env);
+    let first_candidate = Address::generate(&env);
     let new_admin = Address::generate(&env);
     let bystander = Address::generate(&env);
     let token_id = asset(&env, &admin);
     let cid = env.register(release_wasm().as_slice(), (&admin, &token_id));
     let vault = KinVaultContractClient::new(&env, &cid);
 
-    // Configuration is live immediately upon deployment with no separate init call
+    // Configuration is live immediately upon deployment with no uninitialized window
     assert_eq!(vault.get_vault().admin, admin);
     assert_eq!(vault.get_vault().token, token_id);
     assert_eq!(vault.get_pending_admin(), None);
 
-    // Propose handover; old admin keeps authority until acceptance
+    // Reinitialization is impossible: neither legacy `init` nor `__constructor` can be called post-deploy
+    let init_args = soroban_sdk::vec![&env, bystander.into_val(&env), token_id.into_val(&env)];
+    assert!(env
+        .try_invoke_contract::<Val, soroban_sdk::InvokeError>(
+            &cid,
+            &Symbol::new(&env, "init"),
+            init_args.clone(),
+        )
+        .is_err());
+    assert!(env
+        .try_invoke_contract::<Val, soroban_sdk::InvokeError>(
+            &cid,
+            &Symbol::new(&env, "__constructor"),
+            init_args,
+        )
+        .is_err());
+    assert_eq!(vault.get_vault().admin, admin);
+
+    // Pending handover cancellation: propose, cancel, verify NoPendingAdmin
+    vault.propose_admin(&first_candidate);
+    assert_eq!(vault.get_pending_admin(), Some(first_candidate.clone()));
+    vault.cancel_admin_transfer();
+    assert_eq!(vault.get_pending_admin(), None);
+    assert_eq!(
+        vault.try_accept_admin(),
+        Err(Ok(VaultError::NoPendingAdmin))
+    );
+
+    // Pending handover overwrite: propose first_candidate, overwrite with new_admin
+    vault.propose_admin(&first_candidate);
+    assert_eq!(vault.get_pending_admin(), Some(first_candidate.clone()));
     vault.propose_admin(&new_admin);
     assert_eq!(vault.get_pending_admin(), Some(new_admin.clone()));
     assert_eq!(vault.get_vault().admin, admin);
 
     env.set_auths(&[]);
+    // Overwritten candidate cannot accept
+    assert_eq!(
+        vault
+            .mock_auths(&[MockAuth {
+                address: &first_candidate,
+                invoke: &MockAuthInvoke {
+                    contract: &cid,
+                    fn_name: "accept_admin",
+                    args: ().into_val(&env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_accept_admin(),
+        Err(Err(soroban_sdk::InvokeError::Abort))
+    );
     // Bystander cannot accept
     assert_eq!(
         vault

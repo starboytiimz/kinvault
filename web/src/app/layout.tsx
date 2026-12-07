@@ -1,8 +1,8 @@
 import React from "react";
 
 export const metadata = {
-  title: "KinVault — Soroban Family Allowance Vault",
-  description: "Programmable family allowance and household USDC budget vault on Stellar Soroban",
+  title: "KinVault | Soroban Pooled-Cap Discretionary Vault",
+  description: "Pooled-cap discretionary spending and backed-bonus vault on Stellar Soroban",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

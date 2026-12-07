@@ -15,9 +15,9 @@ A fresh read of Testnet ledger 6121770 matched the rebuilt and installed WASM ha
 
 ## Prior verification records
 
-Run `./scripts/verify-all.sh` from the repository root. The hardened local working tree (atomic `__constructor` and two-step `propose_admin` / `accept_admin` / `cancel_admin_transfer` handover) passed 38 native contract tests, six optimized release-WASM scenarios, and 13 web tests, as well as Rust formatting, Clippy, TypeScript, and the production web build.
+Run `./scripts/verify-all.sh` from the repository root. The hardened working tree (atomic `__constructor`, two-step `propose_admin` / `accept_admin` / `cancel_admin_transfer` handover, durable pending-receipt reconciliation, TTL diagnostics, and pre-sign resource-fee preview) passed 38 native contract tests, six optimized release-WASM scenarios, and 19 web tests, as well as Rust formatting, Clippy, TypeScript, and the production web build.
 
-The hardened local contract build is 22,560 bytes with SHA-256 `87be49d8fb75e9b3c089fe92703b5c560bd61630ca229f36a814e7749588968c` (25 exported functions). It has not yet been redeployed to Testnet; the live Testnet instance (`CBOZGUZN...`) below remains on the prior 21,103-byte artifact (`7823868091edd22a45e0370dd7d04ebfc7d0310bd532be8cb972a32ef1a665ae`). The production and full npm audits reported zero high-severity findings after the scoped parser updates.
+The hardened contract build is 22,560 bytes with SHA-256 `87be49d8fb75e9b3c089fe92703b5c560bd61630ca229f36a814e7749588968c` (25 exported functions) and is deployed live on Stellar Testnet Protocol 30 at `CBBB5FG36P2MRJCW7PP65GW74NXOHAAIMXXGGHUSQZVICHJRRJ6C4NOM` (see Section 8). The production and full npm audits reported zero high-severity findings.
 
 The hosted CI and live Testnet records below apply to the revision and artifact identified in each section.
 
@@ -25,7 +25,8 @@ The hosted CI and live Testnet records below apply to the revision and artifact 
 
 ## 1. Environment & Toolchain Verified
 
-- Hosted CI passed on public `main` at `d1051a1c8d0afb87b3f22f167f2256904f2cf165` (MIT-licensed pre-hardening revision, 35 native + 5 release-WASM tests, 13 web tests, npm high-severity audit, and syntax checks). [GitHub Actions run 47788869735](https://github.com/starboytiimz/kinvault/actions/runs/47788869735)
+- Hosted CI passed on public `main` at `d552788b8f11eb22ee2c9a86ebf32b4a8e89317b` (atomic constructor + two-step admin handover, 38 native + 6 release-WASM tests, 13 web tests, npm high-severity audit, and script syntax checks). [GitHub Actions run 47804877653](https://github.com/starboytiimz/kinvault/actions/runs/47804877653)
+- Earlier hosted CI passed on `main` at `d1051a1c8d0afb87b3f22f167f2256904f2cf165`. [GitHub Actions run 47788869735](https://github.com/starboytiimz/kinvault/actions/runs/47788869735)
 - Earlier hosted CI passed on `main` at `58a0eef600cea3f5d2c6280fff9ee263f224d830`. [GitHub Actions run 47679021187](https://github.com/starboytiimz/kinvault/actions/runs/47679021187)
 - `rustc 1.95.0 (59807616e 2026-04-14)`
 - `cargo 1.95.0 (f2d3ce0bd 2026-03-21)`
@@ -194,3 +195,28 @@ Horizon reconfirmed the 13 earlier fees. Actual cumulative fees remain **2.96791
 At ledger `6116343`, the independent XLM balance and vault accounting still showed **25 XLM**, fully reserved for Member 2. The vault reconciled as `100 − 70 − 5 = 25 XLM`. The installed WASM and retrieved code bytes matched the pinned hash at ledger `6116351`.
 
 The prior unsigned payout expired. Member 2 did not approve a payout in Freighter. The reservation remains outstanding, and no new payout was signed, submitted or included. Horizon reconfirmed the earlier fees of **2.9679101 XLM**, leaving **106.0322299 XLM** under that historical cap. This historical balance does not authorize another transaction. The complete local verifier reproduced the deployed hash.
+
+---
+
+## 8. Hardened-artifact Stellar Testnet full flagship proof (`d552788b`)
+
+**Complete end-to-end Testnet flagship settled to zero balance.** Source commit `d552788b8f11eb22ee2c9a86ebf32b4a8e89317b`. Optimized WASM SHA-256 `87be49d8fb75e9b3c089fe92703b5c560bd61630ca229f36a814e7749588968c` (`22,560` bytes, 25 exported functions). Deployed contract ID `CBBB5FG36P2MRJCW7PP65GW74NXOHAAIMXXGGHUSQZVICHJRRJ6C4NOM` on Stellar Testnet (`Test SDF Network ; September 2015`, native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`).
+
+| Step | Action | Transaction hash |
+| --- | --- | --- |
+| 1 | Upload hardened WASM (`87be49d8...`) | [`851699ae...3f1f4b1b`](https://stellar.expert/explorer/testnet/tx/851699ae1784b16e27e2362ba2e43401df6b3c1cdff670d2f3c49d903f1f4b1b) |
+| 2 | Deploy + atomic `__constructor(admin, XLM SAC)` | [`39971dea...42ba1237`](https://stellar.expert/explorer/testnet/tx/39971dea00a94b0b1b44d5104394dd2862f7f7e69c92854f3c56af3a42ba1237) |
+| 3 | Fund 100 XLM (`1000000000` stroops) | [`d8053a8b...466c777c`](https://stellar.expert/explorer/testnet/tx/d8053a8b512b620a84d9e2574f443b05e27e370ba5a7b7d5a9bed4a466c777ce) |
+| 4 | Configure Member 1 (cap 110 XLM / 3600s) | [`c3efe1d6...d158e3a0`](https://stellar.expert/explorer/testnet/tx/c3efe1d63161377bddbccf1247e5dd8a102ca3b75af3fd8ff98e6a0d158e3a00) |
+| 5 | Configure Member 2 (cap 10 XLM / 3600s) | [`67cf3ba6...32952d13`](https://stellar.expert/explorer/testnet/tx/67cf3ba6344caa0f65f2e7768fa83b8a3837e636eff2850ef641f4a32952d135) |
+| 6 | Member 1 withdraws 60 XLM | [`19136645...a79c4c76`](https://stellar.expert/explorer/testnet/tx/1913664557c947dc8f351255a50eb55ff94af8350eb98039003e5d5a79c4c762) |
+| 7 | Member 2 withdraws 10 XLM | [`2dafc35a...4feb8f33`](https://stellar.expert/explorer/testnet/tx/2dafc35a900558c78158d8fc1bf158dc0a179d391dccb11a3b98ee4feb8f3320) |
+| 8 | Admin reserves 25 XLM bonus for Member 2 | [`645a3698...58c0e12f`](https://stellar.expert/explorer/testnet/tx/645a369858bbe34d02f168e2183d35785f62c58b06a398a6a2718dee58c0e12f) |
+| 9 | Freeze vault | [`c3876b7d...964243a5`](https://stellar.expert/explorer/testnet/tx/c3876b7d509e67b92fc9449750babd6da706c0eb0bfe0ec17050dc3d964243a5) |
+| 10 | Frozen admin recovery of 5 XLM unreserved | [`5e73bad5...c45fef1`](https://stellar.expert/explorer/testnet/tx/5e73bad55156fe6933b529e536cb07666ff63537ccb8c5c57c484c906c45fef1) |
+| 11 | Unfreeze vault | [`5aeb83ca...04a042a1`](https://stellar.expert/explorer/testnet/tx/5aeb83caf1801b8286dd0dfed4948f9bf575ea4c12385115f19eec1204a042a1) |
+| 12 | Member 2 settles 25 XLM bonus payout | [`8e49570f...220548e`](https://stellar.expert/explorer/testnet/tx/8e49570f315bf28ddd3230f68a5e142518731de361b4473cc0778de4f220548e) |
+| 13 | Two-step handover: `propose_admin` | [`96c907f4...201530ed`](https://stellar.expert/explorer/testnet/tx/96c907f45ed121b636602ec13ff7ffb41e880a71b2dc87c1ed707be3201530ed) |
+| 14 | Two-step handover: `cancel_admin_transfer` | [`630b1156...79cbf96b`](https://stellar.expert/explorer/testnet/tx/630b1156086a0e08d0e4f95b372b8aba5b6e6eae07978432757908f79cbf96b0) |
+
+Final on-chain `get_summary` reconciled to `current_balance = 0`, `available_for_admin_withdraw = 0`, `total_deposited = 1000000000`, `total_withdrawn = 950000000`, `total_bonus_withdrawn = 250000000`, `total_admin_withdrawn = 50000000`, `total_reserved_bonuses = 0`. These transactions were signed via Stellar CLI Testnet identities, not a live browser Freighter extension.

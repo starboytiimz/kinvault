@@ -27,7 +27,8 @@ export const TESTNET_CONFIG: SorobanNetworkConfig = {
   networkPassphrase:
     process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE ?? "Test SDF Network ; September 2015",
   contractId: process.env.NEXT_PUBLIC_KINVAULT_CONTRACT_ID ?? "",
-  defaultTokenId: process.env.NEXT_PUBLIC_USDC_TOKEN_ID ?? "",
+  defaultTokenId:
+    process.env.NEXT_PUBLIC_TOKEN_ID ?? process.env.NEXT_PUBLIC_USDC_TOKEN_ID ?? "",
 };
 
 export type KinVaultMethod =
@@ -61,9 +62,36 @@ export interface SubmitResult {
   preparedAtLedger?: number;
 }
 
-export type VaultStateSyncResult =
-  | { live: true; latestLedger: number; summary: VaultSummaryView; members: MemberAllowanceView[]; token: TokenDisplay }
-  | { live: false; reason: string; uninitialized?: boolean };
+export interface FeePreview {
+  latestLedger: number;
+  minResourceFeeStroops: bigint;
+  inclusionFeeStroops: bigint;
+  maxEnvelopeFeeStroops: bigint;
+  contractId: string;
+  method: KinVaultMethod;
+  sourceAccount: string;
+}
+
+export type TtlHealth = "OK" | "LOW" | "ARCHIVED";
+
+export interface TtlEntryDiagnostic {
+  label: string;
+  address?: string;
+  liveUntilLedger: number | null;
+  remainingLedgers: number;
+  status: TtlHealth;
+  guidance: string;
+}
+
+export interface VaultTtlDiagnostics {
+  latestLedger: number;
+  thresholdLedgers: number;
+  instance: TtlEntryDiagnostic;
+  members: TtlEntryDiagnostic[];
+  needsAttention: boolean;
+}
+
+export const TTL_WARN_THRESHOLD_LEDGERS = 50_000;
 
 export function buildInitCall(
   contractId: string,
@@ -347,11 +375,161 @@ export async function refreshTransaction(config: SorobanNetworkConfig, pending: 
   }
 }
 
+export type VaultStateSyncResult =
+  | { live: true; latestLedger: number; summary: VaultSummaryView; members: MemberAllowanceView[]; token: TokenDisplay }
+  | { live: false; reason: string; uninitialized?: boolean };
+
+function buildContractArgs(spec: ContractCallSpec): sdk.xdr.ScVal[] {
+  return spec.args.map(({ type, value }) => {
+    switch (type) {
+      case "address": return sdk.Address.fromString(value).toScVal();
+      case "i128":
+      case "u64": return sdk.nativeToScVal(BigInt(value), { type });
+      case "bool": return sdk.nativeToScVal(value === "true", { type });
+      case "string": return sdk.nativeToScVal(value, { type });
+    }
+  });
+}
+
+export async function previewContractCallFee(
+  config: SorobanNetworkConfig,
+  spec: ContractCallSpec
+): Promise<FeePreview> {
+  if (!isValidContractId(config.contractId) || spec.contractId !== config.contractId) {
+    throw new Error("Sync the intended vault contract before estimating fees.");
+  }
+  if (!isValidStellarPublicKey(spec.sourceAccount)) {
+    throw new Error("Connect a valid Stellar wallet before estimating fees.");
+  }
+  const server = createRpc(config);
+  await requireRpcNetwork(server, config);
+  const account = await server.getAccount(spec.sourceAccount);
+  const contract = new sdk.Contract(config.contractId);
+  const unsigned = new sdk.TransactionBuilder(account, {
+    fee: sdk.BASE_FEE, networkPassphrase: config.networkPassphrase,
+  }).addOperation(contract.call(spec.method, ...buildContractArgs(spec))).setTimeout(90).build();
+  const simulation = await server.simulateTransaction(unsigned);
+  if (sdk.rpc.Api.isSimulationError(simulation)) throw new Error(decodeContractError(simulation.error));
+  const prepared = sdk.rpc.assembleTransaction(unsigned, simulation).build();
+  const minResourceFeeStroops = BigInt(simulation.minResourceFee);
+  const maxEnvelopeFeeStroops = BigInt(prepared.fee);
+  const inclusionFeeStroops = maxEnvelopeFeeStroops > minResourceFeeStroops
+    ? maxEnvelopeFeeStroops - minResourceFeeStroops
+    : BigInt(sdk.BASE_FEE);
+  return {
+    latestLedger: simulation.latestLedger,
+    minResourceFeeStroops,
+    inclusionFeeStroops,
+    maxEnvelopeFeeStroops,
+    contractId: spec.contractId,
+    method: spec.method,
+    sourceAccount: spec.sourceAccount,
+  };
+}
+
+function classifyTtl(
+  label: string,
+  liveUntilLedger: number | null,
+  latestLedger: number,
+  address?: string
+): TtlEntryDiagnostic {
+  if (liveUntilLedger === null || liveUntilLedger <= latestLedger) {
+    return {
+      label,
+      address,
+      liveUntilLedger,
+      remainingLedgers: 0,
+      status: "ARCHIVED",
+      guidance: "Entry is archived or missing. Submit a Soroban restore transaction before mutating; read-only calls do not extend TTL.",
+    };
+  }
+  const remainingLedgers = liveUntilLedger - latestLedger;
+  if (remainingLedgers <= TTL_WARN_THRESHOLD_LEDGERS) {
+    return {
+      label,
+      address,
+      liveUntilLedger,
+      remainingLedgers,
+      status: "LOW",
+      guidance: `TTL headroom (${remainingLedgers} ledgers) is below the ${TTL_WARN_THRESHOLD_LEDGERS}-ledger refresh threshold. A vault mutation will extend it; read-only sync does not.`,
+    };
+  }
+  return {
+    label,
+    address,
+    liveUntilLedger,
+    remainingLedgers,
+    status: "OK",
+    guidance: `Live for ${remainingLedgers} ledgers (until ledger ${liveUntilLedger}).`,
+  };
+}
+
+export async function fetchVaultTtlDiagnostics(
+  config: SorobanNetworkConfig,
+  memberAddresses: string[]
+): Promise<VaultTtlDiagnostics> {
+  if (!isValidContractId(config.contractId)) {
+    throw new Error("Enter a valid KinVault contract ID to inspect storage TTL.");
+  }
+  const server = createRpc(config);
+  await requireRpcNetwork(server, config);
+  const contractAddr = sdk.Address.fromString(config.contractId).toScVal().address();
+  const instanceKey = sdk.xdr.LedgerKey.contractData(
+    new sdk.xdr.LedgerKeyContractData({
+      contract: contractAddr,
+      key: sdk.xdr.ScVal.scvLedgerKeyContractInstance(),
+      durability: sdk.xdr.ContractDataDurability.persistent(),
+    })
+  );
+  const memberKeys = memberAddresses.map((member) =>
+    sdk.xdr.LedgerKey.contractData(
+      new sdk.xdr.LedgerKeyContractData({
+        contract: contractAddr,
+        key: sdk.xdr.ScVal.scvVec([
+          sdk.xdr.ScVal.scvSymbol("Member"),
+          sdk.Address.fromString(member).toScVal(),
+        ]),
+        durability: sdk.xdr.ContractDataDurability.persistent(),
+      })
+    )
+  );
+  const response = await server.getLedgerEntries(instanceKey, ...memberKeys);
+  const latestLedger = response.latestLedger;
+  const byKey = new Map<string, number>();
+  for (const entry of response.entries ?? []) {
+    if (entry.liveUntilLedgerSeq !== undefined) {
+      byKey.set(entry.key.toXDR("base64"), entry.liveUntilLedgerSeq);
+    }
+  }
+  const instance = classifyTtl(
+    "Vault instance",
+    byKey.get(instanceKey.toXDR("base64")) ?? null,
+    latestLedger
+  );
+  const members = memberAddresses.map((address, index) =>
+    classifyTtl(
+      `Member ${address.slice(0, 8)}...`,
+      byKey.get(memberKeys[index].toXDR("base64")) ?? null,
+      latestLedger,
+      address
+    )
+  );
+  return {
+    latestLedger,
+    thresholdLedgers: TTL_WARN_THRESHOLD_LEDGERS,
+    instance,
+    members,
+    needsAttention:
+      instance.status !== "OK" || members.some((entry) => entry.status !== "OK"),
+  };
+}
+
 export async function submitContractCall(
   config: SorobanNetworkConfig,
   spec: ContractCallSpec,
   signXdr: (xdr: string, networkPassphrase: string, address: string) => Promise<string>,
-  poll = { attempts: 16, intervalMs: 1500 }
+  poll = { attempts: 16, intervalMs: 1500 },
+  onFeePreview?: (preview: FeePreview) => void | Promise<boolean>
 ): Promise<SubmitResult> {
   if (!isValidContractId(config.contractId) || spec.contractId !== config.contractId) {
     return { status: "ERROR", error: "Sync the intended vault contract before submitting transactions." };
@@ -366,15 +544,7 @@ export async function submitContractCall(
     await requireRpcNetwork(server, config);
     const account = await server.getAccount(spec.sourceAccount);
     const contract = new sdk.Contract(config.contractId);
-    const args = spec.args.map(({ type, value }) => {
-      switch (type) {
-        case "address": return sdk.Address.fromString(value).toScVal();
-        case "i128":
-        case "u64": return sdk.nativeToScVal(BigInt(value), { type });
-        case "bool": return sdk.nativeToScVal(value === "true", { type });
-        case "string": return sdk.nativeToScVal(value, { type });
-      }
-    });
+    const args = buildContractArgs(spec);
 
     const unsigned = new sdk.TransactionBuilder(account, {
       fee: sdk.BASE_FEE, networkPassphrase: config.networkPassphrase,
@@ -382,6 +552,25 @@ export async function submitContractCall(
     const simulation = await server.simulateTransaction(unsigned);
     if (sdk.rpc.Api.isSimulationError(simulation)) throw new Error(simulation.error);
     const prepared = sdk.rpc.assembleTransaction(unsigned, simulation).build();
+    if (onFeePreview) {
+      const minResourceFeeStroops = BigInt(simulation.minResourceFee);
+      const maxEnvelopeFeeStroops = BigInt(prepared.fee);
+      const inclusionFeeStroops = maxEnvelopeFeeStroops > minResourceFeeStroops
+        ? maxEnvelopeFeeStroops - minResourceFeeStroops
+        : BigInt(sdk.BASE_FEE);
+      const proceed = await onFeePreview({
+        latestLedger: simulation.latestLedger,
+        minResourceFeeStroops,
+        inclusionFeeStroops,
+        maxEnvelopeFeeStroops,
+        contractId: spec.contractId,
+        method: spec.method,
+        sourceAccount: spec.sourceAccount,
+      });
+      if (proceed === false) {
+        return { status: "ERROR", error: "Transaction cancelled after fee preview." };
+      }
+    }
     const signedXdr = await signXdr(prepared.toXDR(), config.networkPassphrase, spec.sourceAccount);
     const signed = sdk.TransactionBuilder.fromXDR(signedXdr, config.networkPassphrase);
     const hash = prepared.hash().toString("hex");

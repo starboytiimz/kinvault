@@ -14,7 +14,7 @@ KinVault consists of two components:
 ### Instance Storage
 - `DataKey::Config` -> `VaultConfig`:
   - `admin: Address` — Household administrator controlling configuration and emergency controls.
-  - `token: Address` — SEP-41 token contract ID (e.g., Stellar USDC SAC).
+  - `token: Address` — SEP-41 token contract ID (e.g., native XLM SAC).
   - `frozen: bool` — Global emergency halt flag for member withdrawals.
   - `total_deposited: i128` — Cumulative token units deposited via `fund()`.
   - `total_withdrawn: i128` — Cumulative member payouts, including bonus portions.
@@ -24,12 +24,13 @@ KinVault consists of two components:
 - `DataKey::MemberList` -> `Vec<Address>`:
   - Active member address registry kept synchronized with persistent `DataKey::Member(Address)` entries on `set_member` and `remove_member`.
 - `DataKey::LastMemberTtlRefresh` stores the ledger sequence of the last full member TTL refresh.
+- `DataKey::PendingAdmin` -> `Address` (optional): pending administrator address during a two-step handover.
 
 ### Persistent Storage
 - `DataKey::Member(Address)` -> `MemberAllowance`:
   - `member: Address`
   - `label: String`
-  - `cap_per_period: i128` — Rolling spending cap in smallest token units (e.g., 7-decimal stroops for USDC).
+  - `cap_per_period: i128` — Rolling spending cap in smallest token units (e.g., 7-decimal stroops for native XLM).
   - `period_seconds: u64` — Rolling window length (`>= 3600` seconds).
   - `period_start: u64` — Ledger Unix timestamp when the current rolling window began.
   - `withdrawn_in_period: i128` — Amount withdrawn from the current rolling window.
@@ -50,14 +51,15 @@ A period expires once elapsed ledger seconds reach the configured length. The ne
 
 | Entrypoint | Classification | Required authorization and token calls |
 | --- | --- | --- |
-| `init` | Privileged initialization | The proposed administrator signs. Only the first successful initialization sets the administrator and token. |
+| `__constructor` | Atomic deployment initialization | Runs atomically during contract creation (`CreateContractV2`), binding `admin` and `token` with no uninitialized window. |
 | `fund` | Funder-authorized token interaction | The funder signs the vault call and resulting SEP-41 transfer. |
 | `set_member`, `remove_member`, `set_frozen`, `set_member_paused`, `update_cap`, `update_member_label` | Administrator action | The current administrator signs. |
 | `release_bonus` | Administrator action and token balance read | The current administrator signs. |
 | `admin_withdraw` | Administrator-authorized token interaction | The current administrator signs. The vault transfers its tokens to that administrator. |
-| `transfer_admin` | Privileged administrator transfer | The current administrator signs. The change takes effect immediately. |
+| `propose_admin`, `cancel_admin_transfer` | Privileged handover management | The current administrator signs. Existing admin retains sole control until acceptance. |
+| `accept_admin` | Recipient-authorized handover completion | The proposed `PendingAdmin` signs and becomes the sole administrator. |
 | `withdraw` | Member-authorized token interaction | The named member signs. The vault transfers its tokens to that member. |
-| `get_vault`, `get_member`, `remaining_allowance`, `list_members`, `next_reset_timestamp`, `is_member`, `member_count` | Public read | No authorization required. |
+| `get_vault`, `get_pending_admin`, `get_member`, `remaining_allowance`, `list_members`, `next_reset_timestamp`, `is_member`, `member_count` | Public read | No authorization required. |
 | `vault_balance`, `available_for_admin_withdraw`, `get_summary` | Public read with SEP-41 balance call | No authorization required. |
 
 The vault cannot be its own token, administrator, funder or registered member.

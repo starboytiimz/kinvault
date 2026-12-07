@@ -1,6 +1,6 @@
 # KinVault accounting model
 
-KinVault holds one token that follows Stellar's SEP-41 token interface. The contract counts whole units at the token's smallest denomination. For Stellar USDC, 10,000,000 of those units equal 1 USDC.
+KinVault holds one token that follows Stellar's SEP-41 token interface. The contract counts whole units at the token's smallest denomination. For native Stellar XLM (7 decimals), 10,000,000 stroops equal 1 XLM.
 
 | Variable | Meaning |
 | --- | --- |
@@ -20,7 +20,7 @@ KinVault holds one token that follows Stellar's SEP-41 token interface. The cont
 
 - `0 ≤ R = sum(bᵢ) ≤ B` and `0 ≤ P ≤ W`.
 - With only transfers through KinVault, `B = F - W - A`. Direct transfers increase B without increasing F. Token issuer actions can also change liquidity outside KinVault's control.
-- Caps may sum to more than B. For example, two 300 USDC caps are valid in a 500 USDC vault. Each withdrawal is checked against the liquidity available when it executes.
+- Caps may sum to more than B. For example, two 300 XLM caps are valid in a 500 XLM vault. Each withdrawal is checked against the liquidity available when it executes.
 - Cumulative totals survive member removal and re-addition. The active registry contains each active persistent member record once.
 
 ## Posting a transaction

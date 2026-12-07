@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   availableMemberWithdrawal,
   formatTokenAmount,
@@ -22,13 +22,23 @@ import {
   buildSetMemberPausedCall,
   buildWithdrawCall,
   ContractCallSpec,
+  FeePreview,
   fetchVaultStateRpc,
+  fetchVaultTtlDiagnostics,
   refreshTransaction,
   SorobanNetworkConfig,
   submitContractCall,
   SubmitResult,
   TESTNET_CONFIG,
+  VaultTtlDiagnostics,
 } from "../lib/soroban";
+import {
+  hasBlockingPendingReceipt,
+  loadReceipts,
+  ReceiptRecord,
+  reconcilePendingReceipts,
+  saveReceipts,
+} from "../lib/receipts";
 import {
   connectFreighterWallet,
   signTransactionWithFreighter,
@@ -37,15 +47,6 @@ import {
 import { WalletConnectBar } from "../components/WalletConnectBar";
 import { VaultStatsBanner } from "../components/VaultStatsBanner";
 import { MemberWithdrawCard } from "../components/MemberWithdrawCard";
-
-interface ReceiptItem {
-  id: string;
-  action: string;
-  summary: string;
-  callSpec: ContractCallSpec;
-  timestamp: string;
-  result: SubmitResult;
-}
 
 export default function KinVaultDashboard() {
   const [activeTab, setActiveTab] = useState<"parent" | "member" | "receipts">("parent");
@@ -57,13 +58,16 @@ export default function KinVaultDashboard() {
   const [summary, setSummary] = useState<VaultSummaryView | null>(null);
   const [members, setMembers] = useState<MemberAllowanceView[]>([]);
   const [latestLedger, setLatestLedger] = useState<number | null>(null);
+  const [ttlDiagnostics, setTtlDiagnostics] = useState<VaultTtlDiagnostics | null>(null);
+  const [lastFeePreview, setLastFeePreview] = useState<FeePreview | null>(null);
 
   const [busy, setBusy] = useState(false);
   const actionInFlight = useRef(false);
   const [uninitialized, setUninitialized] = useState(false);
   const [token, setToken] = useState<TokenDisplay | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ tone: "info" | "ok" | "error"; text: string } | null>(null);
-  const [receipts, setReceipts] = useState<ReceiptItem[]>([]);
+  const [receipts, setReceipts] = useState<ReceiptRecord[]>([]);
+  const receiptsHydrated = useRef(false);
 
   const [fundInput, setFundInput] = useState("100");
   const [adminWithdrawInput, setAdminWithdrawInput] = useState("10");
@@ -80,12 +84,34 @@ export default function KinVaultDashboard() {
     defaultTokenId: tokenIdInput.trim(),
   };
 
-  const hasPending = receipts.some(({ callSpec, result }) =>
-    result.status === "PENDING" &&
-    (callSpec.contractId === activeConfig.contractId || callSpec.sourceAccount === session?.publicKey)
+  const hasPending = hasBlockingPendingReceipt(
+    receipts,
+    activeConfig.contractId,
+    session?.publicKey
   );
   const writable = Boolean(session && summary && token && summary.totalBonusWithdrawnStroops !== null && !hasPending);
   const isAdmin = Boolean(writable && session?.publicKey === summary?.admin);
+
+  useEffect(() => {
+    const stored = loadReceipts(typeof window !== "undefined" ? window.localStorage : null);
+    receiptsHydrated.current = true;
+    if (stored.length === 0) return;
+    setReceipts(stored);
+    if (stored.some((item) => item.result.status === "PENDING")) {
+      void reconcilePendingReceipts(
+        TESTNET_CONFIG,
+        stored,
+        typeof window !== "undefined" ? window.localStorage : null
+      ).then(({ receipts: reconciled, changed }) => {
+        if (changed) setReceipts(reconciled);
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!receiptsHydrated.current) return;
+    saveReceipts(typeof window !== "undefined" ? window.localStorage : null, receipts);
+  }, [receipts]);
 
   async function runAction<T>(action: () => Promise<T>) {
     if (actionInFlight.current) return;
@@ -104,6 +130,7 @@ export default function KinVaultDashboard() {
     setMembers([]);
     setToken(null);
     setLatestLedger(null);
+    setTtlDiagnostics(null);
     setUninitialized(false);
   }
 
@@ -116,6 +143,12 @@ export default function KinVaultDashboard() {
       setLatestLedger(res.latestLedger);
       setUninitialized(false);
       setTokenIdInput(res.summary.token);
+      void fetchVaultTtlDiagnostics(
+        activeConfig,
+        res.members.map((m) => m.member)
+      )
+        .then(setTtlDiagnostics)
+        .catch(() => setTtlDiagnostics(null));
       const status = res.summary.totalBonusWithdrawnStroops === null
         ? "This deployment uses an older contract. Use a Stage 1 or newer deployment to submit transactions."
         : `Synced at ledger #${res.latestLedger}.`;
@@ -152,9 +185,21 @@ export default function KinVaultDashboard() {
     if (!session || spec.sourceAccount !== session.publicKey || hasPending) return;
     if (spec.method === "init" ? !uninitialized : !writable) return;
     return runAction(async () => {
-      setStatusBanner({ tone: "info", text: "Preparing the transaction for Freighter." });
-      const result = await submitContractCall(activeConfig, spec, signTransactionWithFreighter);
-      const item: ReceiptItem = {
+      setStatusBanner({ tone: "info", text: "Simulating transaction and estimating Soroban resource fee..." });
+      const result = await submitContractCall(
+        activeConfig,
+        spec,
+        signTransactionWithFreighter,
+        undefined,
+        (preview) => {
+          setLastFeePreview(preview);
+          setStatusBanner({
+            tone: "info",
+            text: `Simulated at ledger ${preview.latestLedger}: resource fee ${preview.minResourceFeeStroops.toString()} stroops, max envelope fee ${preview.maxEnvelopeFeeStroops.toString()} stroops. Confirm in Freighter.`,
+          });
+        }
+      );
+      const item: ReceiptRecord = {
         id: crypto.randomUUID(),
         action: spec.method,
         summary: actionLabel,
@@ -171,7 +216,7 @@ export default function KinVaultDashboard() {
     });
   }
 
-  async function handleRefreshReceipt(item: ReceiptItem) {
+  async function handleRefreshReceipt(item: ReceiptRecord) {
     await runAction(async () => {
       const result = await refreshTransaction(activeConfig, item.result);
       setReceipts((previous) => previous.map((receipt) =>
@@ -316,13 +361,13 @@ export default function KinVaultDashboard() {
     }
   }
 
-  async function handleMemberWithdraw(memberAddress: string, amountUsdc: string) {
+  async function handleMemberWithdraw(memberAddress: string, amountInput: string) {
     if (!session) {
       setStatusBanner({ tone: "error", text: "Connect the member's Freighter wallet first." });
       return;
     }
     try {
-      const stroops = parseAmount(amountUsdc);
+      const stroops = parseAmount(amountInput);
       const member = members.find((candidate) => candidate.member === session.publicKey);
       if (!writable || !member || memberAddress !== member.member || !summary) return;
       if (stroops > availableMemberWithdrawal(member, summary)) {
@@ -430,7 +475,7 @@ export default function KinVaultDashboard() {
           <input
             id="token-id-input"
             type="text"
-            placeholder="C... (Testnet USDC SAC)"
+            placeholder="C... (Testnet XLM SAC or SEP-41 token)"
             value={tokenIdInput}
             disabled={busy || Boolean(summary)}
             onChange={(e) => setTokenIdInput(e.target.value)}
@@ -453,6 +498,37 @@ export default function KinVaultDashboard() {
       />
 
       <VaultStatsBanner summary={summary} latestLedger={latestLedger} token={token} />
+
+      {ttlDiagnostics && (
+        <section
+          aria-label="Storage TTL diagnostics"
+          style={{
+            padding: "0.7rem 1rem",
+            marginBottom: "1rem",
+            borderRadius: 8,
+            background: ttlDiagnostics.needsAttention ? "#fffbeb" : "#f8fafc",
+            border: `1px solid ${ttlDiagnostics.needsAttention ? "#f59e0b" : "#e2e8f0"}`,
+            fontSize: "0.82rem",
+            color: "#334155",
+          }}
+        >
+          <strong>Storage TTL (ledger {ttlDiagnostics.latestLedger}):</strong>{" "}
+          Vault instance {ttlDiagnostics.instance.status} ({ttlDiagnostics.instance.guidance})
+          {ttlDiagnostics.members.length > 0 && (
+            <div style={{ marginTop: 4 }}>
+              Members:{" "}
+              {ttlDiagnostics.members
+                .map((m) => `${m.label} ${m.status} (${m.remainingLedgers} ledgers)`)
+                .join(" · ")}
+            </div>
+          )}
+          {lastFeePreview && (
+            <div style={{ marginTop: 4, color: "#475569" }}>
+              Last simulated fee ({lastFeePreview.method}): {lastFeePreview.minResourceFeeStroops.toString()} resource stroops / {lastFeePreview.maxEnvelopeFeeStroops.toString()} max envelope stroops.
+            </div>
+          )}
+        </section>
+      )}
 
       {statusBanner && (
         <div

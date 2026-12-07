@@ -16,7 +16,7 @@ interface MemberWithdrawCardProps {
   token: TokenDisplay;
   enabled: boolean;
   busy: boolean;
-  onWithdraw: (memberAddress: string, amountUsdc: string) => Promise<void>;
+  onWithdraw: (memberAddress: string, amountInput: string) => Promise<void>;
 }
 
 export function MemberWithdrawCard({
