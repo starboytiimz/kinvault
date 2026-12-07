@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, review/kinvault-xlm-flagship]
   pull_request:
     branches: [main]
 
@@ -44,6 +44,10 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       - name: Verify contract
         run: ./scripts/verify-all.sh contract
+      - name: Check Testnet script syntax
+        run: |
+          bash -n scripts/deploy-testnet.sh
+          bash -n scripts/demo-testnet.sh
 
   web:
     runs-on: ubuntu-24.04
@@ -58,3 +62,5 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Verify web app
         run: ./scripts/verify-all.sh web
+      - name: Check npm advisories
+        run: npm --prefix web audit --audit-level=high

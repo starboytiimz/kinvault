@@ -412,6 +412,133 @@ fn financial_state_matches_model_release_wasm() {
 
 #[test]
 #[ignore = "requires a Stellar CLI release artifact via KINVAULT_RELEASE_WASM"]
+fn release_wasm_flagship_reconciles_two_members_and_bonus_payout() {
+    const UNIT: i128 = 10_000_000;
+    let env = new_env();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    let token_id = asset(&env, &admin);
+    let token = TokenClient::new(&env, &token_id);
+    let cid = env.register(release_wasm().as_slice(), ());
+    let vault = KinVaultContractClient::new(&env, &cid);
+    vault.init(&admin, &token_id);
+    StellarAssetClient::new(&env, &token_id).mint(&admin, &(100 * UNIT));
+    assert_eq!(vault.fund(&admin, &(100 * UNIT)), 100 * UNIT);
+    vault.set_member(
+        &first,
+        &String::from_str(&env, "First"),
+        &(110 * UNIT),
+        &MIN_PERIOD_SECONDS,
+    );
+    vault.set_member(
+        &second,
+        &String::from_str(&env, "Second"),
+        &(10 * UNIT),
+        &MIN_PERIOD_SECONDS,
+    );
+    assert_eq!(vault.remaining_allowance(&first), 110 * UNIT);
+    assert_eq!(vault.remaining_allowance(&second), 10 * UNIT);
+
+    let snapshot = |label: &str| {
+        let summary = vault.get_summary();
+        let first_state = vault.get_member(&first);
+        let second_state = vault.get_member(&second);
+        let balances = [
+            token.balance(&cid),
+            token.balance(&admin),
+            token.balance(&first),
+            token.balance(&second),
+        ];
+        assert_eq!(summary.current_balance, balances[0]);
+        assert_eq!(
+            summary.total_deposited,
+            balances[0] + summary.total_withdrawn + summary.total_admin_withdrawn
+        );
+        assert_eq!(balances[1..].iter().sum::<i128>() + balances[0], 100 * UNIT);
+        assert_eq!(
+            summary.total_reserved_bonuses,
+            first_state.bonus_balance + second_state.bonus_balance
+        );
+        println!(
+            "{label}: balances [vault, admin, first, second]={balances:?}, funded={}, member_paid={}, bonus_paid={}, admin_paid={}, reserved={}, period_spent=[{}, {}]",
+            summary.total_deposited,
+            summary.total_withdrawn,
+            summary.total_bonus_withdrawn,
+            summary.total_admin_withdrawn,
+            summary.total_reserved_bonuses,
+            first_state.withdrawn_in_period,
+            second_state.withdrawn_in_period
+        );
+        (summary, first_state, second_state, balances)
+    };
+
+    snapshot("funded");
+    assert_eq!(vault.withdraw(&first, &(60 * UNIT)), 50 * UNIT);
+    assert_eq!(vault.withdraw(&second, &(10 * UNIT)), 0);
+    let before = snapshot("two member withdrawals");
+    assert_eq!(
+        vault.try_withdraw(&first, &(51 * UNIT)),
+        Err(Ok(VaultError::AllowanceExceeded))
+    );
+    assert_eq!(snapshot("over-limit rejection"), before);
+    assert_eq!(
+        vault.try_withdraw(&first, &(40 * UNIT)),
+        Err(Ok(VaultError::InsufficientVaultBalance))
+    );
+    assert_eq!(snapshot("liquidity rejection"), before);
+
+    vault.release_bonus(&second, &(25 * UNIT));
+    let reserved = snapshot("bonus reserved");
+    assert_eq!(reserved.0.total_reserved_bonuses, 25 * UNIT);
+    assert_eq!(
+        vault.try_admin_withdraw(&(6 * UNIT)),
+        Err(Ok(VaultError::InsufficientUnreservedBalance))
+    );
+    assert_eq!(snapshot("admin rejection"), reserved);
+    vault.set_frozen(&true);
+    assert_eq!(vault.admin_withdraw(&(5 * UNIT)), 25 * UNIT);
+    vault.set_frozen(&false);
+    assert_eq!(
+        snapshot("before bonus payout").3,
+        [25, 5, 60, 10].map(|n| n * UNIT)
+    );
+
+    env.set_auths(&[]);
+    let payout = MockAuth {
+        address: &second,
+        invoke: &MockAuthInvoke {
+            contract: &cid,
+            fn_name: "withdraw",
+            args: (second.clone(), 25 * UNIT).into_val(&env),
+            sub_invokes: &[],
+        },
+    };
+    assert_eq!(
+        vault
+            .mock_auths(std::slice::from_ref(&payout))
+            .withdraw(&second, &(25 * UNIT)),
+        0
+    );
+    let paid = snapshot("bonus paid");
+    assert_eq!(paid.0.total_withdrawn, 95 * UNIT);
+    assert_eq!(paid.0.total_bonus_withdrawn, 25 * UNIT);
+    assert_eq!(paid.0.total_admin_withdrawn, 5 * UNIT);
+    assert_eq!(paid.0.total_reserved_bonuses, 0);
+    assert_eq!(paid.2.bonus_balance, 0);
+    assert_eq!(paid.3, [0, 5, 60, 35].map(|n| n * UNIT));
+    assert_eq!(
+        vault
+            .mock_auths(&[payout])
+            .try_withdraw(&second, &(25 * UNIT)),
+        Err(Ok(VaultError::AllowanceExceeded))
+    );
+    assert_eq!(snapshot("duplicate payout rejection"), paid);
+}
+
+#[test]
+#[ignore = "requires a Stellar CLI release artifact via KINVAULT_RELEASE_WASM"]
 fn release_wasm_restores_expired_vault_and_member_in_recording_host() {
     let env = new_env();
     env.ledger().with_mut(|ledger| {

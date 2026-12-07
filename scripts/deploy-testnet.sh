@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
 NETWORK="${STELLAR_NETWORK:-testnet}"
-SOURCE_IDENTITY="${STELLAR_SOURCE:-alice}"
+if [[ "$NETWORK" != testnet ]]; then
+  echo "This script only supports Stellar Testnet." >&2
+  exit 2
+fi
+SOURCE_IDENTITY="${STELLAR_SOURCE:?Set STELLAR_SOURCE to the intended Testnet identity}"
 WASM_PATH="${CARGO_TARGET_DIR:-target}/wasm32v1-none/release/kinvault.wasm"
 
-echo "Building KinVault Soroban contract (stellar contract build)..."
-stellar contract build
+echo "Building the locked KinVault release WASM..."
+./scripts/build-wasm.sh
 
 if [ ! -f "$WASM_PATH" ]; then
   echo "Error: compiled WASM not found at $WASM_PATH" >&2
@@ -20,4 +27,5 @@ CONTRACT_ID=$(stellar contract deploy \
   --network "$NETWORK")
 
 echo "Deployed KinVault Contract ID: $CONTRACT_ID"
+echo "Verify the administrator and token after initialization before funding this instance."
 echo "Set NEXT_PUBLIC_KINVAULT_CONTRACT_ID=$CONTRACT_ID in web/.env.local"

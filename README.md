@@ -1,75 +1,41 @@
 # KinVault
 
-**An on-chain household USDC allowance vault on Stellar Soroban where household members independently withdraw funds against administrator-configured rolling spending limits.**
+KinVault is a Stellar Soroban vault for flexible spending by households that already use independent Stellar wallets. A trusted household administrator funds one pool and gives each member permission to withdraw up to a cap in each spending period.
 
----
+The pool serves expenses with uneven timing. Members can draw without asking for a fresh transfer each time. A cap gives permission and does not set money aside. The sum of caps can exceed the pool, so claim order and actual liquidity matter. A backed bonus is different. The vault reserves tokens for that member until they withdraw the bonus or the administrator removes them. Deadline-critical bills need separate funding outside KinVault.
 
-## What Problem Does KinVault Solve?
+Soroban checks member authorization, spending caps, actual token balances, and bonus backing in the same transaction that moves the tokens. The admin can set caps, pause members, freeze member withdrawals and recover unreserved funds even while frozen. The admin cannot directly withdraw funds that back active bonuses. Member removal releases an unpaid bonus. The admin cannot take back tokens already paid to the member's wallet.
 
-Families and diaspora households frequently fund recurring expenses (tuition, groceries, healthcare, transit) across multiple recipients. Sending ad-hoc transfers creates manual coordination overhead, while sharing a single wallet or sending a lump sum removes spending guardrails.
+## Run and verify
 
-KinVault lets a household administrator fund one shared SEP-41 token vault (e.g., Stellar USDC) and configure per-member rolling withdrawal caps. Each member keeps their own Stellar wallet and withdraws directly on-chain whenever needed—without waiting for manual approval—while Soroban enforces rolling spending limits, per-member pauses, emergency vault freezes, and backed bonus reservations.
+Use Rust 1.95.0 with rustfmt, Clippy and the `wasm32v1-none` target, Stellar CLI 28.1.0, and Node.js 22.23.5 with npm.
 
-## Why Stellar & Soroban?
-
-- **Native low-fee stablecoin rails (SEP-41 / USDC):** Small recurring household withdrawals ($10–$100) are economically viable only with sub-cent settlement fees and ~5-second finality.
-- **Deterministic on-chain enforcement:** Rolling period resets (`env.ledger().timestamp()`), per-member authorization (`member.require_auth()`), and backed bonus solvency checks run directly in Soroban rather than a custodial backend.
-- **Independent member wallets:** Household members sign their own withdrawals via Freighter or Stellar CLI without sharing admin keys.
-
-## What the Current Implementation Actually Does
-
-### Soroban Smart Contract (`contracts/kinvault` — `soroban-sdk 29.0.1`)
-- **Vault lifecycle:** `init`, `fund` (any account may contribute), `vault_balance`, `get_vault`, `get_summary`, `available_for_admin_withdraw`, `admin_withdraw`, `transfer_admin`, `set_frozen`.
-- **Member lifecycle:** `set_member`, `remove_member` (prunes both persistent record and instance `MemberList`, and releases unspent bonus reservations), `update_cap`, `update_member_label`, `set_member_paused`, `list_members`, `is_member`, `member_count`, `next_reset_timestamp`, `remaining_allowance`.
-- **Rolling withdrawals and backed bonuses:** Members first draw from the unreserved shared pool within their period cap, then from their own backed bonus. The contract tracks cumulative bonus payouts separately and protects unpaid reservations during both member and administrator withdrawals.
-- **Emergency recovery:** Freezing blocks member payouts. The administrator can still withdraw unreserved funds.
-- **Automated tests:** Rust tests cover membership, bonus solvency, checked arithmetic, authorization failures, TTL renewal, exact event payloads and token transfer failures.
-
-### Web Application (`web/` — Next.js 15 / React 19 / TypeScript)
-- Connects through the Freighter extension SDK. Checks the wallet account and network before signing a transaction.
-- Reads balances, reservations and member allowances from Soroban RPC. Builds and submits transactions, shows their status in receipts, and refreshes balances after confirmation.
-- Requires a Stage 1 or newer contract for routine vault operations after initialization. Earlier deployments that still expose a readable summary can be inspected in read-only mode.
-
-
-## How to Run & Verify Locally
-
-### Prerequisites
-- Rust 1.95.0 with the `wasm32v1-none` target, Clippy and rustfmt
-- Stellar CLI 28.1.0
-- Node.js 22.23.5 with npm
-
-### Single-Command Local Verification
 ```bash
 ./scripts/verify-all.sh
 ```
-The verifier builds the release contract, runs the native and release-WASM tests, and checks Rust formatting and Clippy. It installs web dependencies from the lockfile and runs TypeScript checks, web tests and the production build.
 
-Run `./scripts/verify-all.sh contract` or `./scripts/verify-all.sh web` to match a single CI job. The contract build defaults to `target/` and honors `CARGO_TARGET_DIR`.
+For a short reviewer walkthrough, run the [release-WASM flagship test](docs/EVIDENCE.md#local-reviewer-flagship). It executes the optimized contract with a Stellar Asset Contract in an isolated Soroban host and prints the balances and accounting before and after the bonus payout.
 
-### Run the Web App
+For the web app:
+
 ```bash
-cp web/.env.example web/.env.local
-# Set NEXT_PUBLIC_KINVAULT_CONTRACT_ID and NEXT_PUBLIC_USDC_TOKEN_ID
-cd web && npm ci && npm run dev
+npm --prefix web ci
+npm --prefix web run dev
 ```
 
-### Reproducible Testnet Demonstration Script
-```bash
-cp .env.example .env
-# Populate STELLAR_ADMIN_SOURCE, STELLAR_MEMBER1_SOURCE, STELLAR_MEMBER2_SOURCE, STELLAR_TOKEN_ID
-./scripts/demo-testnet.sh
-```
+Open localhost port 3000, enter the [existing Testnet contract ID](docs/EVIDENCE.md), and connect a funded desktop Freighter Testnet wallet. The app reads state from Stellar RPC. State inspection needs no transaction signature and does not spend funds. Use a vault ID and RPC you trust. Before any write, review the contract, token, account, operation, and fee in Freighter.
 
-## Documentation
+## Verified scope
 
-- [docs/ACCOUNTING_MODEL.md](docs/ACCOUNTING_MODEL.md) — Financial variables, payout rules and invariants
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Contract state, authorization, solvency model, TTL lifecycle, and frontend RPC path
-- [docs/SECURITY.md](docs/SECURITY.md) — Threat model, financial invariants, admin privileges, and token assumptions
-- [docs/EVIDENCE.md](docs/EVIDENCE.md) — Verification commands and historical CI and Testnet evidence
-- [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) — Explicit trust assumptions, unsupported features, and production caveats
-- [docs/DIFFERENTIATION_AND_VALIDATION.md](docs/DIFFERENTIATION_AND_VALIDATION.md) — Comparison with adjacent Stellar concepts and external validation brief
-- [CONTRIBUTING.md](CONTRIBUTING.md) — Development setup and contributor runway
+The live evidence is for native **Testnet XLM**. The contract takes a compatible token contract address at initialization. Native XLM proof does not establish support for a particular issued token or payment provider. Local release-WASM execution covers the full bonus lifecycle. The historical Testnet ledger confirms funding, a member withdrawal, bonus backing and recovery of unreserved funds. Member 2's final Testnet bonus payout has only been simulated.
+
+There is no verified NGN route, verified production payment rail, independent household study, independent security audit, or production-readiness claim. [Evidence](docs/EVIDENCE.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
+
+- [Accounting model](docs/ACCOUNTING_MODEL.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Security model](docs/SECURITY.md)
+- [Contributor setup](CONTRIBUTING.md)
 
 ## License
 
-Dual-licensed under `Apache-2.0 OR MIT`.
+KinVault’s code and documentation are available under the [MIT License](LICENSE).

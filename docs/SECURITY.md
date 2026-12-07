@@ -30,7 +30,7 @@ The household `admin` is a **trusted custodial manager** with the following powe
 
 ## 4. Known Security Limitations
 
-1. **Single-step `transfer_admin`:** `transfer_admin(new_admin)` takes effect immediately without requiring `new_admin` to accept. An incorrect address permanently locks admin controls. (Tracked as a contributor task in `CONTRIBUTING.md`.)
+1. **Initialization and ownership:** The first successful initialization sets the administrator. Verify the administrator and token before funding a new instance. `transfer_admin(new_admin)` takes effect immediately without requiring the recipient to accept. An incorrect address may permanently lock admin controls.
 2. **Liquidity and issuer controls.** Regular payouts can fail when unreserved liquidity is exhausted. An external token issuer action can leave the vault insolvent or block transfers. Balance-dependent operations reject a negative unreserved balance. New funding or removal of an outstanding bonus can restore solvency.
 3. **SEP-41 token assumptions:** KinVault assumes standard, non-fee-on-transfer, non-rebasing SEP-41 tokens (such as Stellar USDC SAC) where `transfer(from, to, amount)` moves exactly `amount`. Fee-on-transfer or malicious custom tokens are not supported and have not been tested.
 4. **No external security audit:** This contract has not undergone an independent third-party smart-contract audit and is **not production-ready for mainnet funds**.

@@ -84,3 +84,9 @@ Every successful mutation emits a typed contract event. `AllowanceWithdrawn.amou
 Recoverable token transfer failures return `TokenTransferFailed` (#14) from `fund`, `withdraw` and `admin_withdraw`. This keeps the configured token's error codes from being interpreted as KinVault accounting errors. Soroban diagnostic events can still provide the inner token error.
 
 Stage 1 adds a required field to the persisted `VaultConfig` and returned `VaultSummary`, adds an instance key, and changes member configuration, label update and freeze events. It adds `ArithmeticUnderflow` (#13). The previous config cannot be decoded as the new layout. KinVault has no in-place upgrade or migration entrypoint. Existing instances keep their existing behavior. Use a fresh deployment to run Stage 1. Historical bonus payouts would need to be reconstructed from reliable evidence before any future migration could preserve the new cumulative counter.
+
+## 10. Deployment and wallet trust boundaries
+
+Initialize a controlled deployment, then verify its administrator and exact token contract before funding. The current artifact uses a public one-time initializer that authorizes the proposed administrator. It has no constructor binding that address at deployment. A public uninitialized instance is unsuitable for a funded rollout. The contract and its token are separate, and the token's issuer rules can affect transfers. The verified live scope is the native XLM asset contract on Testnet.
+
+The browser observes contract state and confirmation through the configured RPC. On sync failure it discards the snapshot and disables writes. An indeterminate receipt requires an archive or explorer check before retry when RPC history has rolled past the prepared transaction. Session receipts are not a durable transaction history. Never enter private keys in the app. See [known limitations](KNOWN_LIMITATIONS.md).

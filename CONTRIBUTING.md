@@ -1,70 +1,42 @@
 # Contributing to KinVault
 
-Thank you for your interest in contributing to KinVault.
+## Local setup and checks
 
-> **Note on Drips Wave:** Repository approval and adding issues to a Drips Wave Program are separate stages. The contributor tasks below represent real, technically valuable engineering work for KinVault regardless of any grant or Wave program.
+Use Rust 1.95.0, Stellar CLI 28.1.0 and Node.js 22.23.5 with npm. CI verifies the checksum of the prebuilt Linux Stellar CLI. See the [workflow](.github/workflows/ci.yml) for the download and expected digest.
 
----
-
-## Development Setup
-
-### Prerequisites
-- Rust 1.95.0 with `wasm32v1-none`, Clippy and rustfmt:
-  ```bash
-  rustup toolchain install 1.95.0 --profile minimal --target wasm32v1-none --component clippy --component rustfmt
-  export RUSTUP_TOOLCHAIN=1.95.0
-  ```
-- Stellar CLI 28.1.0:
-  ```bash
-  cargo install --locked stellar-cli --version 28.1.0
-  ```
-- Node.js 22.23.5 with npm
-
-### Verify Your Local Setup
 ```bash
+rustup toolchain install 1.95.0 --profile minimal --target wasm32v1-none --component clippy --component rustfmt
+export RUSTUP_TOOLCHAIN=1.95.0
+stellar --version
+node --version
 ./scripts/verify-all.sh
 ```
 
----
+```bash
+./scripts/build-wasm.sh
+cargo test --locked --workspace
+KINVAULT_RELEASE_WASM="$PWD/target/wasm32v1-none/release/kinvault.wasm" \
+  cargo test --locked -p kinvault --test stage2 -- --include-ignored
+npm --prefix web ci
+npm --prefix web run typecheck
+npm --prefix web test
+npm --prefix web run build
+npm --prefix web run dev
+```
 
-## High-Signal Contributor Tasks
+Use `./scripts/verify-all.sh contract` or `./scripts/verify-all.sh web` to run the corresponding CI job locally. Web tests use isolated wallet/RPC fixtures for writes. The release-WASM suite uses the Soroban host, with separate tests for actual token transfers, scoped authorization and restoration. The [evidence index](docs/EVIDENCE.md) explains the scope of each check.
 
-### 1. Two-Step Admin Ownership Transfer (`propose_admin` / `accept_admin`)
-- **Problem:** `transfer_admin(new_admin)` currently transfers vault administration in a single transaction. A mistyped address permanently locks admin controls.
-- **Expected Outcome:** Add a two-step `propose_admin(pending_admin)` + `accept_admin()` flow (requiring `pending_admin.require_auth()`) with `AdminProposed` event, while keeping clear documentation of migration/interface impact.
-- **Code Area:** `contracts/kinvault/src/lib.rs`, `types.rs`, `events.rs`, `test.rs`.
-- **Acceptance Criteria:** Unit & negative auth tests proving only `admin` can propose, only `pending_admin` can accept, non-pending addresses fail with Auth error, and previous admin loses privileges only after acceptance.
-- **Difficulty:** Medium
-- **Dependencies:** None
+## Contributor runway
 
-### 2. Custom Failing / Non-Standard SEP-41 Token Integration Tests
-- **Problem:** Current token failure tests cover insufficient balance on Stellar's built-in SAC, but do not test a mock SEP-41 contract that traps mid-transfer on `withdraw` and `admin_withdraw`.
-- **Expected Outcome:** Add a test-only mock SEP-41 token contract in `contracts/kinvault/src/test.rs` that can be toggled to fail transfers, verifying atomic rollback of `withdrawn_in_period`, `bonus_balance`, `total_withdrawn`, `total_admin_withdrawn`, and `total_reserved_bonuses`.
-- **Code Area:** `contracts/kinvault/src/test.rs`.
-- **Acceptance Criteria:** Tests prove zero state mutation when token `transfer` fails during `fund`, `withdraw`, and `admin_withdraw`; `cargo test` and `cargo clippy --all-targets -- -D warnings` pass.
-- **Difficulty:** Medium
-- **Dependencies:** None
+- Build an activity view that reconciles events, amounts and confirmed transaction receipts, including incomplete RPC history.
+- Add storage TTL inspection and recovery diagnostics without assuming that reads extend TTL.
+- Expand browser and wallet compatibility coverage in a controlled environment with no public funds.
+- Document and test token compatibility against actual issuer restrictions before widening support.
 
-### 3. Storage TTL Inspection & Automated Renewal Helper
-- **Problem:** Soroban persistent entries expire after `TTL_EXTEND_TO` (200,000 ledgers) of inactivity. Administrators currently have no read-only UI indicator or script to inspect remaining TTLs.
-- **Expected Outcome:** Add a CLI script or RPC helper in `web/src/lib/soroban.ts` that queries ledger entry TTLs via Soroban RPC `getLedgerEntries` and warns when a vault or member entry is approaching expiration.
-- **Code Area:** `web/src/lib/soroban.ts`, `scripts/`.
-- **Acceptance Criteria:** Script/helper parses real `liveUntilLedgerSeq` from Soroban RPC, displays remaining ledgers/days, and includes unit tests with fixture RPC responses.
-- **Difficulty:** Medium
-- **Dependencies:** Deployed Testnet contract ID
+Keep ownership transfer, token behavior and deployment changes tied to a concrete failure case and compatibility tests. Repository approval and adding issues to a Drips Wave Program are separate steps.
 
-### 4. `@stellar/freighter-api` Package Integration & Wallet E2E Tests
-- **Problem:** `web/src/lib/wallet.ts` currently interacts with `window.freighterApi` directly without depending on the official `@stellar/freighter-api` npm package or automated Playwright UI tests.
-- **Expected Outcome:** Integrate `@stellar/freighter-api` cleanly and add Playwright tests covering wallet connection states, decoded `VaultError` alerts, and form validation.
-- **Code Area:** `web/package.json`, `web/src/lib/wallet.ts`, `web/src/app/page.tsx`.
-- **Acceptance Criteria:** `npm run typecheck`, `npm test`, `npm run build`, and Playwright tests pass in CI.
-- **Difficulty:** Medium
-- **Dependencies:** `web/node_modules` installed
+## Governance and security
 
-### 5. Event Indexer / On-Chain Activity Feed from Soroban RPC `getEvents`
-- **Problem:** The `On-Chain Receipts` tab currently shows only transactions submitted during the current browser session.
-- **Expected Outcome:** Query Soroban RPC `getEvents` for the active KinVault contract ID to display historical `VaultFunded`, `AllowanceWithdrawn`, `BonusReleased`, `MemberPauseChanged`, and `VaultFreezeChanged` events with ledger numbers and timestamps.
-- **Code Area:** `web/src/lib/soroban.ts`, `web/src/app/page.tsx`.
-- **Acceptance Criteria:** Decodes typed `#[contractevent]` topics/data from real RPC responses with unit tests and graceful error handling.
-- **Difficulty:** Medium–Hard
-- **Dependencies:** Deployed Testnet contract ID
+KinVault’s code and documentation use the [MIT License](LICENSE).
+
+Avoid including secrets or personally identifying member labels in reports. Use GitHub's private vulnerability reporting if the owner enables it. The repository does not currently publish a dedicated disclosure contact.
