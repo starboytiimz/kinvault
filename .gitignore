@@ -8,3 +8,4 @@ web/tsconfig.tsbuildinfo
 *.wasm
 !fixtures/*.wasm
 test_snapshots/
+.codex/
